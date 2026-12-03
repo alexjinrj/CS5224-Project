@@ -4,8 +4,8 @@ import importlib
 
 from fastapi.testclient import TestClient
 
-import api
-from auth import Authenticator
+from spip import api
+from spip.auth import Authenticator
 
 
 def _reload(monkeypatch, prefix):

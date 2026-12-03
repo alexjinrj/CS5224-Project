@@ -3,15 +3,15 @@
 import pytest
 from fastapi.testclient import TestClient
 
-import api
-from auth import (
+from spip import api
+from spip.auth import (
     Authenticator,
     InvalidToken,
     NoMembership,
     StaticMembershipStore,
     TokenValidator,
 )
-from datastore import CsvDataSource
+from spip.datastore import CsvDataSource
 
 client = TestClient(api.app)
 

@@ -2,16 +2,16 @@ from pathlib import Path
 
 import pytest
 
-from harmonisation import (
+from spip.harmonisation import (
     HarmonisedMetric,
     HarmonisedRecord,
     harmonise_records,
     load_records,
     partition_by_scope,
 )
-from metrics import MetricRegistry
-from peers import PeerGroup, PeerSelector, load_peer_rules
-from schemas import MetricDirection, ReportingScope
+from spip.metrics import MetricRegistry
+from spip.peers import PeerGroup, PeerSelector, load_peer_rules
+from spip.schemas import MetricDirection, ReportingScope
 
 RULES = "config/peer_rules.yaml"
 EUI = "ENERGY_INTENSITY_EUI"

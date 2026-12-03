@@ -5,8 +5,7 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
-import worker
-
+from spip import worker
 TEAM = [
     "entity_id",
     "reporting_scope",

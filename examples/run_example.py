@@ -1,7 +1,7 @@
 """End-to-end example: building-level benchmark on the team's public baseline.
 
 Usage (from the repository root):
-    python examples/run_example.py [entity_id] [reporting_year]
+    uv run python examples/run_example.py [entity_id] [reporting_year]
 
 Defaults to an office building in 2024; the CSV is in the team's long format,
 so the result is projected onto the team's output contract.
@@ -12,9 +12,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src"))
 
-from contract import analyse_to_contract  # noqa: E402
+from spip.contract import analyse_to_contract
 
 
 def main() -> None:

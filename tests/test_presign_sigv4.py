@@ -3,9 +3,7 @@
 import sys
 import types
 
-import jobs
-
-
+from spip import jobs
 def test_s3_presign_client_forces_signature_v4(monkeypatch):
     captured = {}
 

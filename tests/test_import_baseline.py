@@ -3,7 +3,7 @@
 import pandas as pd
 import pytest
 
-from import_baseline import COLUMNS, UPSERT_KEY, ImportError_, main, prepare_rows
+from spip.import_baseline import COLUMNS, UPSERT_KEY, ImportError_, main, prepare_rows
 
 
 def _frame(**overrides):

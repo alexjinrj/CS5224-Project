@@ -1,8 +1,8 @@
 from fastapi.testclient import TestClient
 import pandas as pd
 
-import api
-from api import app
+from spip import api
+from spip.api import app
 
 client = TestClient(app)
 

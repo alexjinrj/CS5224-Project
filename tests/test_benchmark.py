@@ -1,6 +1,6 @@
 import pytest
 
-from benchmark import empirical_percentile, rank_in_group, summarize
+from spip.benchmark import empirical_percentile, rank_in_group, summarize
 
 
 def test_median_of_odd_group():

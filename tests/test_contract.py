@@ -1,6 +1,6 @@
 import pytest
 
-from contract import (
+from spip.contract import (
     ContractInputError,
     EntityNotFound,
     analyse_to_contract,

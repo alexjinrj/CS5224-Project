@@ -1,7 +1,7 @@
 from unittest.mock import Mock
 import json
-from worker import reconcile_dlq
-from jobs import RUNNING, SUCCEEDED
+from spip.worker import reconcile_dlq
+from spip.jobs import RUNNING, SUCCEEDED
 
 def test_dlq_does_not_fail_an_active_job():
     store = Mock()

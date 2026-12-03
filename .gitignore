@@ -9,6 +9,8 @@ node_modules/
 .env.*
 !.env.example
 cdk-outputs*.json
-/.venv/
-__pycache__/
-*.py[cod]
+cdk.out/
+/output/
+*.egg-info/
+/dist/
+/build/

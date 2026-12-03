@@ -1,9 +1,9 @@
 from unittest.mock import Mock
 import pytest
 from fastapi import HTTPException
-import api
-from auth import Principal
-from jobs import InMemoryJobStore
+from spip import api
+from spip.auth import Principal
+from spip.jobs import InMemoryJobStore
 
 def test_failed_send_is_retried_with_same_job(monkeypatch):
     store = InMemoryJobStore()

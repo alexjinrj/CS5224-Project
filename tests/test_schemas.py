@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from schemas import (
+from spip.schemas import (
     ESGRecord,
     MetricObservation,
     ReportingScope,

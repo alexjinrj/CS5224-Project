@@ -6,11 +6,11 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-import api
-import jobs as jobs_mod
-import worker
-from auth import Authenticator
-from jobs import (
+from spip import api
+from spip import jobs as jobs_mod
+from spip import worker
+from spip.auth import Authenticator
+from spip.jobs import (
     FAILED,
     QUEUED,
     SUCCEEDED,

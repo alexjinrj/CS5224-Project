@@ -3,8 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from gap_analysis import run_gap_analysis
-from schemas import ReportingScope
+from spip.gap_analysis import run_gap_analysis
+from spip.schemas import ReportingScope
 
 DATA = "data/synthetic_esg.csv"
 METRICS = "config/metrics.yaml"

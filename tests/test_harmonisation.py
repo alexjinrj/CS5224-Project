@@ -1,12 +1,12 @@
 import pytest
 
-from harmonisation import (
+from spip.harmonisation import (
     harmonise_records,
     load_records,
     partition_by_scope,
 )
-from metrics import MetricRegistry
-from schemas import ReportingScope
+from spip.metrics import MetricRegistry
+from spip.schemas import ReportingScope
 
 DATA = "data/synthetic_esg.csv"
 EUI = "ENERGY_INTENSITY_EUI"

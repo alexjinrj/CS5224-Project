@@ -1,6 +1,6 @@
 import pytest
 
-from metrics import MetricRegistry, UnknownMetricError, IncompatibleUnitError
+from spip.metrics import MetricRegistry, UnknownMetricError, IncompatibleUnitError
 
 
 @pytest.fixture(scope="module")
