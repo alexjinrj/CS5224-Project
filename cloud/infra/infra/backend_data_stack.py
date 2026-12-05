@@ -8,6 +8,7 @@ from aws_cdk import (
     aws_rds as rds, aws_s3 as s3, aws_secretsmanager as sm, aws_sqs as sqs, aws_ecr as ecr,
 )
 from constructs import Construct
+from cdk_nag import NagSuppressions
 from .backend_config import BackendConfig
 
 
@@ -52,6 +53,16 @@ class BackendDataStack(Stack):
             encryption=s3.BucketEncryption.KMS, encryption_key=self.key,
             bucket_key_enabled=True, enforce_ssl=True, versioned=True, cors=cors,
             removal_policy=RemovalPolicy.RETAIN,
+            # Imports keep validated rows in SQL; raw CSVs expire, and the
+            # noncurrent versions they leave are removed one day later.
+            lifecycle_rules=[
+                s3.LifecycleRule(id="ExpireTenantUploads", prefix="tenants/",
+                    expiration=Duration.days(config.upload_retention_days),
+                    noncurrent_version_expiration=Duration.days(1),
+                    abort_incomplete_multipart_upload_after=Duration.days(1)),
+                s3.LifecycleRule(id="RemoveExpiredDeleteMarkers", prefix="tenants/",
+                    expired_object_delete_marker=True),
+            ],
         )
         # Raw data is retained; no S3 notification guesses which job to run.
         self.dlq = sqs.Queue(
@@ -113,6 +124,7 @@ class BackendDataStack(Stack):
             "public_reader": "spip_public", "tenant_app": "spip_tenant",
             "public_writer": "spip_public", "public_migrator": "spip_public",
             "tenant_migrator": "spip_tenant",
+            "api": "spip_tenant", "worker": "spip_tenant",
         }.items():
             self.credentials[role] = sm.Secret(
                 self, f"Credentials-{role}", encryption_key=self.key,
@@ -137,6 +149,20 @@ class BackendDataStack(Stack):
             secrets=bootstrap_secrets, logging=ecs.LogDrivers.aws_logs(stream_prefix="bootstrap", log_group=log),
         )
         self.key.grant_decrypt(self.bootstrap_task.execution_role)
+        # Explicit sandbox tradeoffs; credentials and private ingress remain
+        # enforced. These waivers do not change deployed resource permissions.
+        for bucket in (self.public_bucket, self.tenant_bucket):
+            NagSuppressions.add_resource_suppressions(bucket, [{'id':'AwsSolutions-S1', 'reason':'Course sandbox retains object versions and application provenance; separate S3 server access logging is deferred.'}])
+        NagSuppressions.add_resource_suppressions(self.vpc, [{'id':'AwsSolutions-VPC7', 'reason':'Private database ingress is restricted to approved task groups; native service metrics and retained application logs are used instead of additional VPC flow logging.'}])
+        database_waivers = [{'id':'AwsSolutions-RDS11','reason':'Standard PostgreSQL port is private and reachable only from explicitly approved task security groups; TLS verifies the RDS hostname.'}]
+        if not config.multi_az:
+            database_waivers.append({'id':'AwsSolutions-RDS3','reason':'The reviewed development configuration intentionally uses a single AZ; backups and deletion protection remain enabled.'})
+        NagSuppressions.add_resource_suppressions(self.database, database_waivers)
+        for secret in self.credentials.values():
+            NagSuppressions.add_resource_suppressions(secret, [{'id':'AwsSolutions-SMG4','reason':'These sandbox login credentials require coordinated database bootstrap and task restarts; automatic rotation is deferred, secrets remain KMS encrypted.'}])
+        NagSuppressions.add_resource_suppressions(self.cluster, [{'id':'AwsSolutions-ECS4','reason':'Native ECS CPU/memory metrics and retained task logs supply the sandbox dashboard; additional Container Insights telemetry is deferred.'}])
+        NagSuppressions.add_resource_suppressions(self.bootstrap_task, [{'id':'AwsSolutions-ECS2','reason':'Environment contains only database hostname and CA path; all credential values use ECS Secrets Manager injection.'}])
+        NagSuppressions.add_resource_suppressions(self.bootstrap_task.execution_role, [{'id':'AwsSolutions-IAM5','appliesTo':['Resource::*'],'reason':'ECR GetAuthorizationToken does not support repository resource scoping; image pull permissions are restricted to the CDK asset repository.'}], apply_to_children=True)
         for name, value in {
             "VpcId": self.vpc.vpc_id, "ClusterName": self.cluster.cluster_name,
             "BackendRepositoryUri": self.backend_repository.repository_uri,

@@ -12,6 +12,9 @@ class BackendConfig:
     autoscaling_enabled: bool = False
     api_max_tasks: int = 3
     worker_max_tasks: int = 4
+    worker_min_tasks: int = 1
+    import_queue_name: str | None = None
+    import_dlq_name: str | None = None
     worker_cpu: int = 512
     worker_memory_mib: int = 1024
     api_requests_per_target: int = 300
@@ -20,6 +23,8 @@ class BackendConfig:
     job_lease_seconds: int = 840
     max_receive_count: int = 5
     upload_url_ttl_seconds: int = 300
+    # Raw tenant uploads are only needed until their import finishes; the SQL rows remain.
+    upload_retention_days: int = 30
     api_image: str | None = None
     worker_image: str | None = None
     worker_command: tuple[str, ...] = ()
@@ -36,6 +41,13 @@ class BackendConfig:
             raise ValueError("Database bootstrap requires PostgreSQL 16 or later")
         if type(self.autoscaling_enabled) is not bool:
             raise ValueError("autoscaling_enabled must be a JSON boolean")
+        if type(self.worker_min_tasks) is not int or not 0 <= self.worker_min_tasks <= self.worker_max_tasks:
+            raise ValueError('Invalid worker_min_tasks')
+        for queue_name in (self.import_queue_name, self.import_dlq_name):
+            if queue_name is not None and not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', queue_name):
+                raise ValueError('Import queues must be explicit Standard queue names')
+        if bool(self.import_queue_name) != bool(self.import_dlq_name):
+            raise ValueError('Configure both import queue names together')
         for name, value, low, high in [
             ("api_max_tasks", self.api_max_tasks, 1, 10),
             ("worker_max_tasks", self.worker_max_tasks, 1, 10),
@@ -55,6 +67,8 @@ class BackendConfig:
             (self.visibility_seconds, 30, 43200, "visibility_seconds"),
             (self.max_receive_count, 1, 1000, "max_receive_count"),
             (self.upload_url_ttl_seconds, 60, 900, "upload_url_ttl_seconds"),
+            # At least a week, so a paused worker can still read queued uploads.
+            (self.upload_retention_days, 7, 3650, "upload_retention_days"),
         ]:
             if type(value) is not int or not low <= value <= high:
                 raise ValueError(f"Invalid {name}")
@@ -73,6 +87,10 @@ class BackendConfig:
         for name, image in [("api_image", self.api_image), ("worker_image", self.worker_image)]:
             if not image or not re.fullmatch(image_pattern, image):
                 raise ValueError(f"{name} must be an immutable private ECR digest URI")
+        if not self.import_queue_name or not self.import_dlq_name:
+            raise ValueError('The PostgreSQL runtime requires explicit dedicated import queues')
+        if self.worker_command not in (('python','-m','spip.import_worker'), ('spip-worker',)):
+            raise ValueError('The PostgreSQL runtime requires the new import worker command')
         if not self.jwt_issuer or urlsplit(self.jwt_issuer).scheme != "https" or not urlsplit(self.jwt_issuer).netloc:
             raise ValueError("An HTTPS jwt_issuer is required")
         if not self.jwt_audience or not self.authorization_scopes:

@@ -3,25 +3,33 @@
 Endpoints:
   GET  /health                                    (unprotected; ALB probe)
   GET  /analysis/{entity_id}?scope=&reporting_year=   (bearer token)
-  POST /analyze?entity_id=&reporting_year=&scope=     (bearer token, multipart CSV)
+  POST /imports                                    (multipart CSV, SQS outbox, 202)
+  GET  /imports[/{job_id}]                          (durable progress)
+  GET  /analysis-jobs/{job_id}                      (legacy saved reports only)
+  POST /analyze                                    (legacy file-only analysis)
 
 Every read is scoped to the caller's verified tenant: the data source returns the
-public baseline plus that tenant's own rows only. The shared ``data/_upload.csv``
-path is gone; uploads use a unique temporary file so concurrent requests cannot
-overwrite each other.
+public baseline plus that tenant's own rows only. The separate SQS worker commits
+observations and exact cohort statistics together. Local GETs read indexed SQL.
 
 Run: uv run spip --reload
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
-import tempfile
+import logging
+import uuid
+from contextlib import asynccontextmanager
+from io import BytesIO
 import threading
 import time
 from collections import OrderedDict
+
+import pandas as pd
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -33,17 +41,21 @@ from .contract import (
     ContractInputError,
     EntityNotFound,
     analyse_dataframe_to_contract,
-    analyse_to_contract,
 )
 from .datastore import DataSource, build_data_source
+from .boundaries import is_benchmarkable, quality_for
 from .jobs import (
     IdempotencyConflict,
     JobError,
     build_pipeline,
     envelope_for,
     owns_upload_key,
+    JobQueue,
 )
 from .schemas import ReportingScope
+from .import_baseline import ImportError_
+from .local_store import LocalStore
+from .import_pipeline import UploadJobs
 
 METRICS = os.environ.get("SPIP_METRICS", "config/metrics.yaml")
 RULES = os.environ.get("SPIP_RULES", "config/peer_rules.yaml")
@@ -56,7 +68,29 @@ ALLOWED_ORIGINS = [
     if origin.strip()
 ]
 
-app = FastAPI(title="SPIP ESG Analytics Engine", version="0.2.0")
+@asynccontextmanager
+async def lifespan(app):
+    stop = asyncio.Event()
+    async def dispatch_outbox():
+        while not stop.is_set():
+            interval = .5
+            if isinstance(_datasource, LocalStore) and _import_queue is not None:
+                try:
+                    await asyncio.to_thread(UploadJobs(_datasource).dispatch, _import_queue)
+                except Exception:
+                    logging.getLogger(__name__).exception('SQS dispatch failed; durable uploads remain pending')
+                    interval = 5
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=interval)
+            except TimeoutError:
+                pass
+    task = asyncio.create_task(dispatch_outbox())
+    yield
+    stop.set()
+    await task
+
+
+app = FastAPI(title="SPIP ESG Analytics Engine", version="0.3.0", lifespan=lifespan)
 
 #: Optional prefix for deployments that keep the browser-facing `/api` segment at the
 #: gateway instead of stripping it. Default "" matches the CDK route definitions
@@ -73,6 +107,7 @@ _authenticator: Authenticator = build_authenticator()
 _datasource: DataSource = build_data_source()
 # Upload presigning, job state and dispatch are absent locally; routes answer 503.
 _job_store, _uploader, _job_queue = build_pipeline()
+_import_queue = JobQueue(os.environ['SPIP_IMPORT_QUEUE_URL']) if os.environ.get('SPIP_IMPORT_QUEUE_URL') else None
 
 
 class JobRequest(BaseModel):
@@ -186,19 +221,27 @@ def list_entities(
     IDs are source-vintage specific; ``entity_name`` and ``postal_code`` are the
     stable cross-vintage keys.
     """
+    if isinstance(_datasource, LocalStore):
+        entities = _datasource.catalogue(principal.tenant_id, _scope(scope).value if scope else None)
+        return JSONResponse({'count': len(entities), 'tenant_id': principal.tenant_id, 'entities': entities})
     df = _datasource.load(principal.tenant_id)
     if scope is not None:
         df = df[df["reporting_scope"].astype(str).str.lower() == _scope(scope).value]
 
     frame = df[df["entity_id"].notna()]
     entities = []
-    for entity_id, group in frame.groupby(frame["entity_id"].astype(str)):
+    for (entity_id, entity_scope), group in frame.groupby([
+        frame["entity_id"].astype(str), frame["reporting_scope"].astype(str).str.lower(),
+    ]):
         years = sorted(
             {int(y) for y in group["reporting_year"].dropna().unique()}, reverse=True
         )
         if not years:
             continue  # no usable observation -> cannot be analysed
-        first = group.iloc[0]
+        usable = group[is_benchmarkable(group)]
+        usable_years = sorted({int(y) for y in usable['reporting_year'].dropna()}, reverse=True)
+        first = group[group['reporting_year'].astype(int) == years[0]].iloc[0]
+        quality = quality_for(first)
         entities.append(
             {
                 "entity_id": entity_id,
@@ -206,9 +249,13 @@ def list_entities(
                 "postal_code": _text(first.get("postal_code")),
                 "property_type": _text(first.get("property_type")),
                 "region": _text(first.get("region")),
-                "scope": _text(first.get("reporting_scope")).lower(),
+                "scope": entity_scope,
                 "reporting_years": years,
                 "latest_reporting_year": years[0],
+                "usable_reporting_years": usable_years,
+                "data_availability": "AVAILABLE" if usable_years else "NO_COMPARABLE_VALUES",
+                "measurement_boundary": quality['measurement_boundary'],
+                "parent_entity_id": quality['parent_entity_id'],
             }
         )
 
@@ -230,6 +277,14 @@ def get_analysis(
     principal: Principal = Depends(get_principal),
 ) -> JSONResponse:
     _scope(scope)
+    if isinstance(_datasource, LocalStore):
+        try:
+            result = _datasource.report(principal.tenant_id, entity_id, reporting_year, scope, METRICS, RULES)
+        except EntityNotFound as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from None
+        if result is None:
+            return JSONResponse({'status': 'UPDATING', 'message': 'Statistics are being prepared.'}, status_code=202)
+        return JSONResponse(result)
     df = _datasource.load(principal.tenant_id)
     return JSONResponse(
         _cached_analysis(df, entity_id, reporting_year, scope, principal.tenant_id)
@@ -248,32 +303,127 @@ async def post_analyze(
     _scope(scope)
     if not entity_id:
         raise HTTPException(status_code=422, detail="entity_id is required")
-    body = await file.read()
+    frame = _read_csv(await file.read(10 * 1024 * 1024 + 1))
+    return JSONResponse(_analyse(frame, entity_id, reporting_year, scope, principal.tenant_id))
 
-    fd, path = tempfile.mkstemp(prefix="spip-upload-", suffix=".csv")
+
+def _read_csv(body: bytes):
+    if len(body) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="CSV must be at most 10 MB")
     try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(body)
-        try:
-            result = analyse_to_contract(
-                data_path=path,
-                entity_id=entity_id,
-                metrics_path=METRICS,
-                peer_rules_path=RULES,
-                reporting_year=reporting_year,
-                scope=scope,
-                tenant_id=principal.tenant_id,
-            )
-        except EntityNotFound as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from None
-        except ContractInputError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from None
-    finally:
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
-    return JSONResponse(result)
+        # Preserve identifiers and postal codes, including leading zeroes.
+        frame = pd.read_csv(BytesIO(body), dtype=str, keep_default_na=False).replace("", None)
+    except (pd.errors.EmptyDataError, pd.errors.ParserError, UnicodeDecodeError) as exc:
+        raise HTTPException(status_code=422, detail=f"unreadable CSV: {exc}") from None
+    return frame
+
+
+def _local_store() -> LocalStore:
+    if not isinstance(_datasource, LocalStore):
+        raise HTTPException(status_code=503, detail="The import/analysis workflow currently requires local SQLite; AWS adaptation is pending.")
+    return _datasource
+
+
+@app.get(f'{PREFIX}/imports/config')
+def import_configuration(principal: Principal = Depends(get_principal)):
+    return {'mode': 's3' if getattr(_datasource, 'cloud_uploads', False) else 'multipart', 'max_bytes': 10*1024*1024}
+
+
+class S3ImportRequest(BaseModel):
+    key: str
+    version_id: str
+    filename: str
+    sha256: str
+    size: int
+
+
+@app.post(f'{PREFIX}/imports/s3', status_code=202)
+def post_s3_import(payload: S3ImportRequest, principal: Principal = Depends(get_principal),
+                   idempotency_key: str | None = Header(None, alias='Idempotency-Key', min_length=1)):
+    store = _local_store()
+    if not getattr(store, 'cloud_uploads', False) or _uploader is None or _import_queue is None:
+        raise HTTPException(status_code=503, detail='S3 import service is not configured')
+    if principal.tenant_id == 'PUBLIC':
+        raise HTTPException(status_code=403, detail='The public baseline is read-only')
+    import re
+    if not owns_upload_key(principal.tenant_id, payload.key):
+        raise HTTPException(status_code=403, detail='Upload is not owned by this tenant')
+    if not re.fullmatch('[0-9a-f]{64}', payload.sha256) or not payload.version_id or not payload.filename.lower().endswith('.csv') or not 0 < payload.size <= 10*1024*1024:
+        raise HTTPException(status_code=422, detail='Invalid CSV upload metadata')
+    from botocore.exceptions import ClientError
+    try:
+        head = _uploader.client.head_object(Bucket=_uploader.bucket, Key=payload.key, VersionId=payload.version_id)
+    except ClientError:
+        raise HTTPException(status_code=422, detail='Uploaded object/version is unavailable') from None
+    if head['ContentLength'] != payload.size:
+        raise HTTPException(status_code=422, detail='Uploaded object length differs from confirmation')
+    source = json.dumps(dict(key=payload.key, version_id=payload.version_id, sha256=payload.sha256, size=payload.size)).encode()
+    try:
+        return UploadJobs(store).submit(principal.tenant_id, source, payload.filename,
+            idempotency_key or str(uuid.uuid4()), request_hash=payload.sha256)
+    except IdempotencyConflict as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
+
+
+@app.post(f"{PREFIX}/imports", status_code=202)
+def post_import(
+    file: UploadFile = File(...),
+    principal: Principal = Depends(get_principal),
+    idempotency_key: str | None = Header(None, alias='Idempotency-Key', min_length=1),
+):
+    """Local multipart acceptance; cloud clients use versioned S3 confirmation."""
+    store = _local_store()
+    if getattr(store, 'cloud_uploads', False):
+        raise HTTPException(status_code=422, detail='Upload directly to S3, then confirm at /imports/s3')
+    if _import_queue is None:
+        raise HTTPException(status_code=503, detail='Configure SPIP_IMPORT_QUEUE_URL and start the SQS import worker.')
+    body = file.file.read(10 * 1024 * 1024 + 1)
+    if len(body) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail='CSV must be at most 10 MB')
+    if not body or not (file.filename or '').lower().endswith('.csv'):
+        raise HTTPException(status_code=422, detail='Choose a non-empty CSV file.')
+    try:
+        return UploadJobs(store).submit(principal.tenant_id, body, file.filename, idempotency_key or str(uuid.uuid4()))
+    except IdempotencyConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+
+
+@app.get(f'{PREFIX}/imports')
+def recent_imports(principal: Principal = Depends(get_principal)):
+    return {'jobs': UploadJobs(_local_store()).recent(principal.tenant_id)}
+
+
+@app.get(f'{PREFIX}/imports/{{job_id}}')
+def get_import(job_id: str, principal: Principal = Depends(get_principal)):
+    job = UploadJobs(_local_store()).get(principal.tenant_id, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail='Upload not found')
+    return job
+
+
+class AnalysisRequest(BaseModel):
+    entity_id: str
+    reporting_year: int
+    scope: str = "asset"
+
+
+@app.post(f"{PREFIX}/analysis-jobs", status_code=202)
+def post_analysis_job(
+    payload: AnalysisRequest,
+    principal: Principal = Depends(get_principal),
+    idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1),
+):
+    raise HTTPException(status_code=410, detail='Uploads are processed automatically through SQS. Read /imports/{job_id} for progress.')
+
+
+@app.get(f"{PREFIX}/analysis-jobs/{{job_id}}")
+def get_analysis_job(job_id: str, principal: Principal = Depends(get_principal)):
+    job = _local_store().get_analysis(principal.tenant_id, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="job not found")
+    return job
 
 
 def _pipeline_ready() -> None:
@@ -284,7 +434,13 @@ def _pipeline_ready() -> None:
 @app.post(f"{PREFIX}/uploads", status_code=201)
 def post_uploads(principal: Principal = Depends(get_principal)) -> JSONResponse:
     """Presign a browser PUT into the caller's own tenant upload prefix."""
-    _pipeline_ready()
+    if getattr(_datasource, 'cloud_uploads', False):
+        if _uploader is None or _import_queue is None:
+            raise HTTPException(status_code=503, detail='S3 import service is not configured')
+        if principal.tenant_id == 'PUBLIC':
+            raise HTTPException(status_code=403, detail='The public baseline is read-only')
+    else:
+        _pipeline_ready()
     return JSONResponse(_uploader.presign(principal.tenant_id), status_code=201)
 
 

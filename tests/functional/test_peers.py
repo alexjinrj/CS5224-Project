@@ -25,7 +25,7 @@ def selector():
 @pytest.fixture(scope="module")
 def assets(selector):
     registry = MetricRegistry.from_yaml("config/metrics.yaml")
-    records = load_records("data/synthetic_esg.csv")
+    records = load_records("tests/functional/fixtures/synthetic_esg.csv")
     return harmonise_records(
         partition_by_scope(records, ReportingScope.ASSET), registry
     )
@@ -49,6 +49,7 @@ def test_peer_group_excludes_target_and_meets_min_size(selector, assets):
         "scope": "asset",
         "reporting_period": "2024",
         "unit": "kWh/m2/yr",
+        "measurement_boundary": "SOURCE_ASSET",
     }
 
 
@@ -71,7 +72,7 @@ def test_metric_availability_filters_peers(selector, assets):
 
 def test_insufficient_peers_reported(selector):
     registry = MetricRegistry.from_yaml("config/metrics.yaml")
-    records = load_records("data/synthetic_esg.csv")
+    records = load_records("tests/functional/fixtures/synthetic_esg.csv")
     portfolios = harmonise_records(
         partition_by_scope(records, ReportingScope.PORTFOLIO), registry
     )

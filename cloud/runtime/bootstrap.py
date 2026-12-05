@@ -8,6 +8,7 @@ ROLE_DATABASES = {
     "public_reader": "spip_public", "public_writer": "spip_public",
     "public_migrator": "spip_public", "tenant_app": "spip_tenant",
     "tenant_migrator": "spip_tenant",
+    "api": "spip_tenant", "worker": "spip_tenant",
 }
 
 
@@ -58,7 +59,7 @@ def bootstrap():
         for database in ("spip_public", "spip_tenant"):
             is_public = database == "spip_public"
             migrator = "spip_public_migrator" if is_public else "spip_tenant_migrator"
-            readers = ["spip_public_reader", "spip_public_writer"] if is_public else ["spip_tenant_app"]
+            readers = ["spip_public_reader", "spip_public_writer"] if is_public else ["spip_tenant_app", "spip_api", "spip_worker"]
             with connect(database, admin) as db:
                 db.execute("REVOKE ALL ON SCHEMA public FROM PUBLIC")
                 db.execute(sql.SQL("GRANT CREATE ON DATABASE {} TO {}")
@@ -76,7 +77,7 @@ def bootstrap():
                     # Business-table grants are applied by the reviewed migration
                     # task. Never grant a tenant app write access to future
                     # administrative tables such as tenant_membership.
-                    if role == "spip_tenant_app":
+                    if not is_public:
                         db.execute(sql.SQL("ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA app REVOKE ALL ON TABLES FROM {}")
                                    .format(sql.Identifier(migrator), sql.Identifier(role)))
                         continue

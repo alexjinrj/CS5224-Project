@@ -2,11 +2,13 @@
 
 from pathlib import Path
 
+import pandas as pd
+
 from .benchmark import empirical_percentile, rank_in_group, summarize
 from .harmonisation import (
     HarmonisedRecord,
     harmonise_records,
-    load_records,
+    records_from_dataframe,
     partition_by_scope,
 )
 from .metrics import MetricRegistry
@@ -77,6 +79,15 @@ def _analyse_metric(
     direction = t_obs.direction.value
     ranked = [t_obs.value] + peer_values
     percentile = empirical_percentile(t_obs.value, ranked, direction)
+    return metric_result(target, spec, group.applied_rule, stats,
+                         rank_in_group(t_obs.value, ranked, direction), percentile, group.peer_ids)
+
+
+def metric_result(target, spec, rule, stats, rank, percentile, peer_ids=()):
+    """Shared projection for the reference engine and indexed statistics reader."""
+    metric = spec.name
+    t_obs = target.metrics[metric]
+    direction = t_obs.direction.value
     # Direction-aware percentile: 100 = best, so below threshold = performance gap.
     gap_flag = percentile < spec.gap_percentile_threshold
     return {
@@ -90,12 +101,13 @@ def _analyse_metric(
         "conversion_factor": t_obs.conversion_factor,
         "source": t_obs.source,
         "direction": direction,
-        "peer_count": len(peer_values),
-        "applied_fallback_rule": group.applied_rule,
-        "compatibility": group.compatibility,
-        "peer_ids": list(group.peer_ids),
+        "peer_count": stats['count'],
+        "applied_fallback_rule": rule,
+        "compatibility": {'scope': target.scope.value, 'reporting_period': target.reporting_period,
+                          'unit': t_obs.canonical_unit, 'measurement_boundary': t_obs.measurement_boundary},
+        "peer_ids": list(peer_ids),
         "benchmark": stats,
-        "rank": rank_in_group(t_obs.value, ranked, direction),
+        "rank": rank,
         "percentile": percentile,
         "gap_percentile_threshold": spec.gap_percentile_threshold,
         "gap_to_median": round(_gap_to_median(t_obs.value, stats["median"], direction), 4),
@@ -112,11 +124,28 @@ def run_gap_analysis(
     reporting_period: str | None = None,
     scope: ReportingScope = ReportingScope.ASSET,
 ) -> dict:
-    """Analyse one entity against its peer group; asset and portfolio never mixed."""
+    """CSV compatibility entrypoint; computation uses the in-memory path."""
+    return analyse_frame(
+        pd.read_csv(data_path), metrics_path, peer_rules_path, entity_id,
+        reporting_period, scope, data_source=str(data_path),
+    )
+
+
+def analyse_frame(
+    frame: pd.DataFrame,
+    metrics_path: str | Path,
+    peer_rules_path: str | Path,
+    entity_id: str,
+    reporting_period: str | None = None,
+    scope: ReportingScope = ReportingScope.ASSET,
+    data_source: str = "dataframe",
+    metric_evaluator=None,
+) -> dict:
+    """Analyse records without serializing database data to a file."""
     registry = MetricRegistry.from_yaml(metrics_path)
     selector = PeerSelector(load_peer_rules(peer_rules_path))
     records = harmonise_records(
-        partition_by_scope(load_records(data_path), scope), registry
+        partition_by_scope(records_from_dataframe(frame), scope), registry
     )
 
     targets = [r for r in records if r.entity_id == entity_id]
@@ -130,7 +159,8 @@ def run_gap_analysis(
 
     names = sorted(set(registry.metrics) | set(target.metrics) | set(target.dropped))
     metric_entries = [
-        _analyse_metric(target, records, registry.spec(m), selector) for m in names
+        (metric_evaluator(target, registry.spec(m)) if metric_evaluator
+         else _analyse_metric(target, records, registry.spec(m), selector)) for m in names
     ]
 
     disclosed_gaps = [e["metric"] for e in metric_entries if e["gap_type"] == "disclosure_gap"]
@@ -142,7 +172,7 @@ def run_gap_analysis(
         "scope": target.scope.value,
         "reporting_period": target.reporting_period,
         "provenance": {
-            "data_source": str(data_path),
+            "data_source": data_source,
             "metrics_config": str(metrics_path),
             "peer_rules": str(peer_rules_path),
             "min_peer_size": selector.rules.min_peer_size,

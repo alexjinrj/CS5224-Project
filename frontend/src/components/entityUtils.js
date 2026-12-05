@@ -21,5 +21,5 @@ export function getDefaultReportingYear(entity) {
 
 export function getEntityDisplayName(entity) {
   const name = entity?.entity_name?.trim() || 'Unnamed property'
-  return `${name} (${entity.entity_id})`
+  return `${name} (${entity.entity_id})${entity.data_availability === 'NO_COMPARABLE_VALUES' ? ' — no comparable data' : ''}`
 }

@@ -42,12 +42,15 @@ if enabled(app.node.try_get_context("enable_backend")):
     if enabled(app.node.try_get_context("enable_backend_runtime")):
         if identity:
             config = replace(config, jwt_issuer=identity.issuer,
-                jwt_audience=(identity.client.user_pool_client_id,), authorization_scopes=("spip/access",))
-        runtime = BackendRuntimeStack(app, "BackendRuntimeStack", data=data, config=config, env=env)
+                jwt_audience=(identity.client.user_pool_client_id, *config.jwt_audience[1:]), authorization_scopes=("spip/access",))
+        runtime = BackendRuntimeStack(app, app.node.try_get_context('runtime_stack_name') or 'BackendRuntimeStack', data=data, config=config, env=env)
         attach_api(frontend, runtime.api.api_endpoint)
         if enabled(app.node.try_get_context("enable_backend_release")):
             BackendReleaseStack(app, "BackendReleaseStack", data=data, runtime=runtime, env=env)
 else:
     if enabled(app.node.try_get_context("enable_backend_runtime")):
         raise ValueError("enable_backend_runtime requires enable_backend=true")
+if enabled(app.node.try_get_context('check_compliance')):
+    from cdk_nag import AwsSolutionsChecks
+    cdk.Aspects.of(app).add(AwsSolutionsChecks())
 app.synth()

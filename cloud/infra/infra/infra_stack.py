@@ -5,6 +5,7 @@ from aws_cdk import (
     aws_iam as iam, aws_s3 as s3,
 )
 from constructs import Construct
+from cdk_nag import NagSuppressions
 
 
 class InfraStack(Stack):
@@ -104,3 +105,11 @@ function handler(event) {
         CfnOutput(self, "DistributionId", value=self.distribution.distribution_id)
         CfnOutput(self, "FrontendUrl", value=f"https://{self.distribution.distribution_domain_name}")
         CfnOutput(self, "FrontendDeployRoleArn", value=self.deploy_role.role_arn)
+        NagSuppressions.add_resource_suppressions(self.web_bucket, [{'id':'AwsSolutions-S1','reason':'The static-only sandbox bucket uses versioning and restricted deploy credentials; separate S3 server access logging is deferred.'}])
+        NagSuppressions.add_resource_suppressions(self.distribution, [
+            {'id':'AwsSolutions-CFR1','reason':'The course demo is intentionally accessible to its international team; access to business data requires Cognito authentication.'},
+            {'id':'AwsSolutions-CFR2','reason':'Dedicated WAF is deferred for this development deployment; JWT scopes gate every business API route and uploads have explicit bounds.'},
+            {'id':'AwsSolutions-CFR3','reason':'API Gateway and ALB access logs cover application requests; additional static-CDN access logging is deferred for the sandbox.'},
+            {'id':'AwsSolutions-CFR4','reason':'The existing default CloudFront domain uses the AWS-managed default certificate policy; a custom-domain TLS policy is outside this migration.'},
+        ])
+        NagSuppressions.add_resource_suppressions(self.deploy_role, [{'id':'AwsSolutions-IAM5','reason':'Deployment writes arbitrary hashed static assets within the one frontend bucket; invalidation access is limited to its distribution.'}], apply_to_children=True)

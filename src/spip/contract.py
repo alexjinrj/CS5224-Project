@@ -3,19 +3,18 @@
 Source of truth: docs/API.md + config/metrics.yaml.
 Input accepts either the team's long CSV (metric_code / standardised_value /
 comparability_status) or the engine's own long format. Output is their
-SPIPCanonicalAnalyticsOutput. Boundary-only: the six core modules are untouched.
+SPIPCanonicalAnalyticsOutput. The engine receives an in-memory DataFrame.
 """
 
 from __future__ import annotations
 
-import os
-import tempfile
+from pathlib import Path
 
 import pandas as pd
 
-from .gap_analysis import run_gap_analysis
+from .gap_analysis import analyse_frame
+from .boundaries import boundary_kinds, is_benchmarkable, quality_for, validate_boundaries
 from .metrics import (
-    IncompatibleUnitError,
     MetricRegistry,
     UnknownMetricError,
 )
@@ -25,7 +24,7 @@ from .schemas import ReportingScope
 # Team CSV columns that identify their format.
 THEIR_COLUMNS = ("metric_code", "reporting_year", "standardised_value", "reporting_scope")
 # Disclosed but not benchmarkable (per data_handoff.md / contract enum).
-NOT_COMPARABLE_INPUT = frozenset({"BOUNDARY_MISMATCH", "ANOMALY_FLAGGED"})
+NOT_COMPARABLE_INPUT = frozenset({"BOUNDARY_MISMATCH", "ANOMALY_FLAGGED", "COMBINED_METERING", "SPECIAL_USE_ISOLATED"})
 COMPARABLE_INPUT = frozenset({"COMPARABLE", "UNIT_CONVERTED"})
 UNIT_CONVERTED = "UNIT_CONVERTED"
 
@@ -54,14 +53,14 @@ def _validate_metric_codes(df: pd.DataFrame, registry: MetricRegistry) -> None:
             ) from None
 
 
-def _engine_csv(df: pd.DataFrame) -> str:
-    """Write their long format as the engine's long format (temp file).
+def _engine_frame(df: pd.DataFrame) -> pd.DataFrame:
+    """Adapt the observation table to the engine's in-memory long format.
 
-    Rows that are not benchmarkable (boundary mismatch, anomaly, no value) are
-    omitted, so the engine treats them as undisclosed and reports a gap.
+    Non-benchmarkable rows retain entity metadata but have no engine value.
     """
-    ok = df["comparability_status"].isin(COMPARABLE_INPUT) & df["standardised_value"].notna()
-    body = df[ok]
+    ok = is_benchmarkable(df)
+    body = df.copy()
+    body.loc[~ok, "standardised_value"] = float("nan")
     eng = pd.DataFrame(
         {
             "entity_id": body["entity_id"].astype(str),
@@ -74,38 +73,16 @@ def _engine_csv(df: pd.DataFrame) -> str:
             "unit": body["canonical_unit"].astype(str),
         }
     )
+    eng["measurement_boundary"] = boundary_kinds(body)
+    parent_ids = body.get("parent_entity_id", pd.Series(None, index=body.index, dtype=object))
+    eng["measurement_group_id"] = parent_ids.where(parent_ids.notna() & parent_ids.ne(""), body["entity_id"]).astype(str)
     eng["certification"] = None
     eng["source"] = body["source_reference"] if "source_reference" in df.columns else None
     for col in ("region", "property_type", "source"):
         # Engine schema is Optional[str]; float NaN would fail validation.
         eng[col] = eng[col].astype(object).where(pd.notna(eng[col]), None)
 
-    fd, path = tempfile.mkstemp(prefix="spip-in-", suffix=".csv")
-    os.close(fd)
-    eng.to_csv(path, index=False)
-    return path
-
-
-ENGINE_COLUMNS = (
-    "entity_id",
-    "scope",
-    "reporting_period",
-    "region",
-    "property_type",
-    "certification",
-    "metric",
-    "value",
-    "unit",
-    "source",
-)
-
-
-def _frame_to_engine_csv(df: pd.DataFrame) -> str:
-    """Write an engine-format DataFrame to a unique temp CSV for the engine seam."""
-    fd, path = tempfile.mkstemp(prefix="spip-engine-", suffix=".csv")
-    os.close(fd)
-    df.reindex(columns=list(ENGINE_COLUMNS)).to_csv(path, index=False)
-    return path
+    return eng
 
 
 def _target_rows(df: pd.DataFrame, entity_id: str, period: str, their: bool) -> pd.DataFrame:
@@ -129,6 +106,7 @@ def _to_contract(
 
     name = tenant = prop = region = None
     statuses: dict[str, str] = {}
+    qualities: dict[str, dict] = {}
     converted_in: set[str] = set()  # metrics whose raw_unit differs from canonical
     values: dict[str, tuple[float, float]] = {}  # code -> (canonical value, factor)
 
@@ -143,12 +121,18 @@ def _to_contract(
             if code not in statuses and isinstance(st, str):
                 statuses[code] = st
             raw, unit = r.get("standardised_value"), r.get("canonical_unit")
+            qualities[code] = quality_for(r)
             raw_unit = r.get("raw_unit")
             if isinstance(raw_unit, str) and isinstance(unit, str) and raw_unit != unit:
                 converted_in.add(code)
         else:
             code = str(r.get("metric"))
             raw, unit = r.get("value"), r.get("unit")
+            qualities[code] = quality_for({
+                'standardised_value': raw, 'canonical_unit': unit,
+                'comparability_status': 'COMPARABLE' if pd.notna(raw) else 'INCOMPLETE_DATA',
+                'source_reference': r.get('source'), 'raw_value': raw, 'raw_unit': unit,
+            })
         if prop is None and isinstance(r.get("property_type"), str):
             prop = r["property_type"]
         if region is None and isinstance(r.get("region"), str):
@@ -168,8 +152,32 @@ def _to_contract(
         spec = registry.spec(code)
         unit = spec.canonical_unit
         st_in = statuses.get(code)
+        quality = qualities.get(code, quality_for({}))
+        parent = quality['parent_entity_id']
+        if their and parent:
+            parent_rows = _target_rows(df, parent, result['reporting_period'], True)
+            parent_rows = parent_rows[parent_rows['metric_code'].astype(str) == code]
+            parent_quality = quality_for(parent_rows.iloc[-1]) if len(parent_rows) else quality_for({})
+            quality['parent_observation'] = {
+                'entity_id': parent, 'reporting_year': int(result['reporting_period']),
+                'reported_value': parent_quality['reported_value'], 'reported_unit': parent_quality['reported_unit'],
+                'source_location': parent_quality['source_location'],
+                'benchmark_eligible': bool(is_benchmarkable(parent_rows).any()) if len(parent_rows) else False,
+            }
+        else:
+            quality['parent_observation'] = None
+        if code in values:
+            quality['reported_value'] = values[code][0]
+            quality['reported_unit'] = unit
 
-        if e["status"] == "available":
+        if quality['measurement_boundary'] in {'COMBINED_COMPONENT', 'UNRESOLVED'} or st_in in NOT_COMPARABLE_INPUT:
+            value, benchmark, delta = None, None, None
+            status = st_in or ('COMBINED_METERING' if quality['measurement_boundary'] == 'COMBINED_COMPONENT' else 'BOUNDARY_MISMATCH')
+            gap_type, flagged = None, None
+            signal = quality['explanation']
+            if quality['boundary_note']:
+                signal += ' ' + quality['boundary_note']
+        elif e["status"] == "available":
             value = e["value"]
             conv = e.get("conversion_factor") or 1.0
             converted = conv != 1.0 or code in converted_in or st_in == UNIT_CONVERTED
@@ -208,6 +216,8 @@ def _to_contract(
             value, benchmark, delta = None, None, None
             if e["reason"] == "incomparable_unit":
                 status = "BOUNDARY_MISMATCH"
+                quality['reason'] = 'INCOMPATIBLE_UNIT'
+                quality['explanation'] = 'The reported unit cannot be converted to the benchmark unit.'
                 signal = (
                     f"{code}: disclosed value is not comparable at {unit}; "
                     "confirm the measurement boundary or supply a convertible unit."
@@ -218,7 +228,7 @@ def _to_contract(
                     f"{code}: not disclosed for {result['reporting_period']}; "
                     "request disclosure to enable benchmarking."
                 )
-            gap_type, flagged = "DISCLOSURE_GAP", True
+            gap_type, flagged = (None, None) if e['reason'] == 'incomparable_unit' else ("DISCLOSURE_GAP", True)
 
         gap_block = {
             "gap_type": gap_type,
@@ -238,6 +248,7 @@ def _to_contract(
                 "comparability_status": status,
                 "benchmark": benchmark,
                 "gap_analysis": gap_block,
+                "data_quality": quality,
             }
         )
 
@@ -252,18 +263,28 @@ def _to_contract(
         relaxed = bool(rule and strict and rule != strict)
         reason = rule if relaxed else None
     else:
-        n, relaxed, reason = 0, False, "insufficient_peers"
+        n, relaxed = 0, False
+        reason = ('insufficient_peers' if any(e.get('reason') == 'insufficient_peers' for e in result['metrics'])
+                  else 'no_comparable_target_metrics')
 
+    boundary_rank = {'SOURCE_ASSET': 0, 'AGGREGATED_DEVELOPMENT': 1, 'COMBINED_COMPONENT': 2, 'UNRESOLVED': 3}
+    boundary = max(qualities.values(), key=lambda q: boundary_rank[q['measurement_boundary']], default=quality_for({}))
     return {
         "entity_id": result["entity_id"],
         "entity_name": name or entity_id,
         # The authenticated tenant always wins over a client-supplied column.
         "tenant_id": tenant_id or tenant or "PUBLIC",
         "reporting_year": int(result["reporting_period"]),
+        "measurement_boundary": {
+            'type': boundary['measurement_boundary'], 'parent_entity_id': boundary['parent_entity_id'],
+            'note': boundary['boundary_note'] or boundary['explanation'], 'source_location': boundary['source_location'],
+            'parent_observation': boundary.get('parent_observation'),
+        },
         "peer_cohort": {
             "property_type": prop or "",
             "region": region or "",
             "sample_size_n": n,
+            "measurement_boundary": primary["compatibility"].get("measurement_boundary") if avail else None,
             "fallback_applied": relaxed,
             "fallback_reason": reason,
         },
@@ -304,31 +325,37 @@ def analyse_dataframe_to_contract(
     reporting_year: int | None = None,
     scope: str = "asset",
     tenant_id: str | None = None,
+    metric_evaluator=None,
 ) -> dict:
     """Same contract projection for an already-loaded long-format DataFrame.
 
     Used by the database-backed API so the engine keeps its no-database boundary.
     """
+    scope_column = "reporting_scope" if _is_their_format(df) else "scope"
+    if scope_column in df:
+        df = df[df[scope_column].astype(str).str.lower() == scope].copy()
+    if _is_their_format(df):
+        try:
+            validate_boundaries(df)
+        except ValueError as exc:
+            raise ContractInputError(str(exc)) from None
+        df = df.drop_duplicates(['entity_id', 'reporting_year', 'reporting_scope', 'metric_code'], keep='last')
     registry = MetricRegistry.from_yaml(metrics_path)
     _validate_metric_codes(df, registry)
 
-    engine_path = _engine_csv(df) if _is_their_format(df) else _frame_to_engine_csv(df)
+    engine_frame = _engine_frame(df) if _is_their_format(df) else df
     period = None if reporting_year is None else str(int(reporting_year))
     try:
-        result = run_gap_analysis(
-            data_path=engine_path,
+        result = analyse_frame(
+            frame=engine_frame,
             metrics_path=metrics_path,
             peer_rules_path=peer_rules_path,
             entity_id=entity_id,
             reporting_period=period,
             scope=ReportingScope(scope),
+            metric_evaluator=metric_evaluator,
         )
     except ValueError as exc:  # entity not found in this scope/period
         raise EntityNotFound(str(exc)) from None
-    finally:
-        try:
-            os.unlink(engine_path)
-        except OSError:
-            pass
 
     return _to_contract(result, df, entity_id, registry, peer_rules_path, tenant_id)

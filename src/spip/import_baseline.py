@@ -23,6 +23,8 @@ from typing import Iterable, Optional
 
 import pandas as pd
 
+from .boundaries import BOUNDARY_COLUMNS, boundary_type, validate_boundaries
+
 PUBLIC_TENANT = "PUBLIC"
 DEFAULT_DATA = "data/cleaned/public_esg_baseline.csv"
 
@@ -33,7 +35,7 @@ REQUIRED_COLUMNS = (
     "metric_code",
 )
 
-#: Destination column order; must match migrations/001_public.sql.
+#: Destination column order; migrations/005 adds boundary/provenance columns.
 COLUMNS = (
     "tenant_id",
     "entity_id",
@@ -47,6 +49,9 @@ COLUMNS = (
     "canonical_unit",
     "comparability_status",
     "source_reference",
+    "postal_code",
+    "gross_floor_area_sqm",
+    *BOUNDARY_COLUMNS,
 )
 
 UPSERT_KEY = ("tenant_id", "entity_id", "reporting_year", "reporting_scope", "metric_code")
@@ -55,14 +60,8 @@ _UPSERT_SQL = f"""
 INSERT INTO observation ({", ".join(COLUMNS)})
 VALUES ({", ".join(["%s"] * len(COLUMNS))})
 ON CONFLICT ({", ".join(UPSERT_KEY)}) DO UPDATE SET
-    entity_name = EXCLUDED.entity_name,
-    property_type = EXCLUDED.property_type,
-    region = EXCLUDED.region,
-    standardised_value = EXCLUDED.standardised_value,
-    canonical_unit = EXCLUDED.canonical_unit,
-    comparability_status = EXCLUDED.comparability_status,
-    source_reference = EXCLUDED.source_reference
-"""
+""" + ", ".join(f"{column} = EXCLUDED.{column}" for column in COLUMNS if column not in UPSERT_KEY)
+
 
 
 class ImportError_(Exception):
@@ -77,47 +76,12 @@ def _text(value) -> Optional[str]:
 
 
 def prepare_rows(df: pd.DataFrame, tenant_id: str = PUBLIC_TENANT) -> list[tuple]:
-    """Validate and normalise to observation tuples, deduplicated on the upsert key.
-
-    Raises :class:`ImportError_` for a structurally unusable file rather than
-    writing partial data, because a silent partial import corrupts every peer
-    cohort that follows.
-    """
-    missing = [c for c in REQUIRED_COLUMNS if c not in df.columns]
-    if missing:
-        raise ImportError_(f"missing required column(s): {', '.join(missing)}")
-
-    frame = df.copy()
-    frame["reporting_year"] = pd.to_numeric(frame["reporting_year"], errors="coerce")
-    bad_years = int(frame["reporting_year"].isna().sum())
-    if bad_years:
-        raise ImportError_(f"{bad_years} row(s) have a non-numeric reporting_year")
-    frame["reporting_year"] = frame["reporting_year"].astype(int)
-
-    frame["standardised_value"] = pd.to_numeric(
-        frame.get("standardised_value"), errors="coerce"
+    """Use the same strict validation for PostgreSQL and local imports."""
+    frame = normalise_observations(
+        df, tenant_id, os.environ.get("SPIP_METRICS", "config/metrics.yaml"),
     )
-    # Scope is stored lower-case, the same shape the engine and adapter expect.
-    frame["reporting_scope"] = frame["reporting_scope"].astype(str).str.strip().str.lower()
-    frame["tenant_id"] = tenant_id
-
-    for column in COLUMNS:
-        if column not in frame.columns:
-            frame[column] = None
-
-    rows: dict[tuple, tuple] = {}
-    for record in frame[list(COLUMNS)].to_dict("records"):
-        value = record["standardised_value"]
-        record["standardised_value"] = None if pd.isna(value) else float(value)
-        for key in ("entity_name", "property_type", "region", "canonical_unit",
-                    "comparability_status", "source_reference"):
-            record[key] = _text(record[key])
-        record["entity_id"] = _text(record["entity_id"])
-        if not record["entity_id"] or not _text(record["metric_code"]):
-            continue  # unusable observation
-        rows[tuple(record[k] for k in UPSERT_KEY)] = tuple(record[c] for c in COLUMNS)
-
-    return list(rows.values())
+    frame = frame[list(COLUMNS)].astype(object).where(pd.notna(frame[list(COLUMNS)]), None)
+    return list(frame.itertuples(index=False, name=None))
 
 
 def load(
@@ -175,6 +139,107 @@ def main(argv: list[str] | None = None) -> int:
     written = load(rows, url, batch_size=args.batch_size, dry_run=args.dry_run)
     print(f"{'validated' if args.dry_run else 'upserted'} {written} observation(s)")
     return 0
+
+
+def normalise_observations(df: pd.DataFrame, tenant_id: str, metrics_path: str) -> pd.DataFrame:
+    """Validate the complete import before writing; units are canonical in SQL.
+
+    Client tenant columns are ignored. Missing values are permitted only for
+    explicitly non-comparable observations. Duplicate keys use the last row.
+    """
+    import math
+
+    from .datastore import FRAME_COLUMNS
+    from .metrics import MetricRegistry, UnknownMetricError
+    from .schemas import ReportingScope
+
+    required = set(REQUIRED_COLUMNS) | {"standardised_value", "canonical_unit", "comparability_status"}
+    missing = sorted(required - set(df.columns))
+    if missing:
+        raise ImportError_(f"missing required column(s): {', '.join(missing)}")
+    if df.empty:
+        raise ImportError_("CSV contains no observations")
+    registry = MetricRegistry.from_yaml(metrics_path)
+    statuses = {"COMPARABLE", "UNIT_CONVERTED", "INCOMPLETE_DATA", "BOUNDARY_MISMATCH",
+                "ANOMALY_FLAGGED", "COMBINED_METERING", "SPECIAL_USE_ISOLATED"}
+    rows, errors = [], []
+    for index, source in enumerate(df.to_dict("records"), start=2):
+        row = {c: _text(source.get(c)) for c in FRAME_COLUMNS}
+        row["tenant_id"] = tenant_id
+        try:
+            if not row["entity_id"]:
+                raise ValueError("entity_id is required")
+            try:
+                year = float(row["reporting_year"] or "nan")
+            except (ValueError, TypeError):
+                raise ValueError("reporting_year must be an integer from 1900 to 9999") from None
+            if not math.isfinite(year) or not year.is_integer() or not 1900 <= year <= 9999:
+                raise ValueError("reporting_year must be an integer from 1900 to 9999")
+            row["reporting_year"] = int(year)
+            try:
+                scope = ReportingScope((row["reporting_scope"] or "").lower())
+            except ValueError:
+                raise ValueError("reporting_scope must be ASSET or PORTFOLIO") from None
+            row["reporting_scope"] = scope.value
+            try:
+                spec = registry.spec(row["metric_code"])
+            except UnknownMetricError:
+                raise ValueError(f"unknown metric_code {row['metric_code']!r}") from None
+            if not spec.supports(scope):
+                raise ValueError(f"{spec.name} does not support {scope.value}")
+            status = (row["comparability_status"] or "").upper()
+            if status not in statuses:
+                raise ValueError("invalid comparability_status")
+            value = row["standardised_value"]
+            if value is None:
+                if status in {"COMPARABLE", "UNIT_CONVERTED"}:
+                    raise ValueError("comparable observations require a value")
+                row["standardised_value"] = None
+            else:
+                try:
+                    value = float(value)
+                except (ValueError, TypeError):
+                    raise ValueError("standardised_value must be finite and non-negative") from None
+                if not math.isfinite(value) or value < 0:
+                    raise ValueError("standardised_value must be finite and non-negative")
+                unit = row["canonical_unit"]
+                value = registry.convert(spec.name, value, unit)
+                if not math.isfinite(value):
+                    raise ValueError("converted value is not finite")
+                row["standardised_value"] = value
+                if unit != spec.canonical_unit and status == "COMPARABLE":
+                    status = "UNIT_CONVERTED"
+            row["measurement_boundary"] = boundary_type(row)
+            row["raw_value"] = row["raw_value"] or _text(source.get("standardised_value"))
+            row["raw_unit"] = row["raw_unit"] or _text(source.get("canonical_unit"))
+            area = row["gross_floor_area_sqm"]
+            if area is not None:
+                area = float(area)
+                if not math.isfinite(area) or area <= 0:
+                    raise ValueError("gross_floor_area_sqm must be finite and positive when supplied")
+                row["gross_floor_area_sqm"] = area
+            row["canonical_unit"] = spec.canonical_unit
+            row["comparability_status"] = status
+            rows.append(row)
+        except (ValueError, TypeError, UnknownMetricError) as exc:
+            errors.append(f"Row {index}: {exc}")
+    if errors:
+        raise ImportError_(f"{len(errors)} invalid row(s); nothing imported. " + "; ".join(errors[:20]))
+    frame = pd.DataFrame(rows, columns=FRAME_COLUMNS)
+    try:
+        validate_boundaries(frame)
+    except ValueError as exc:
+        raise ImportError_(str(exc)) from None
+    # A property has one identity in a file, even when it contains many metrics/years.
+    grouped = frame.groupby(['entity_id', 'reporting_scope'], sort=False)
+    for column in ('entity_name', 'postal_code', 'property_type', 'region'):
+        counts = grouped[column].nunique(dropna=True)
+        if counts.gt(1).any():
+            entity = counts[counts.gt(1)].index[0][0]
+            raise ImportError_(f"conflicting {column} for entity_id {entity!r}")
+        filled = grouped[column].transform('first').astype(object)
+        frame[column] = filled.where(pd.notna(filled), None)
+    return frame.drop_duplicates(list(UPSERT_KEY), keep="last").reset_index(drop=True)
 
 
 if __name__ == "__main__":

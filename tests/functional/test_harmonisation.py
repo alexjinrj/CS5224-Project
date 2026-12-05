@@ -8,7 +8,7 @@ from spip.harmonisation import (
 from spip.metrics import MetricRegistry
 from spip.schemas import ReportingScope
 
-DATA = "data/synthetic_esg.csv"
+DATA = "tests/functional/fixtures/synthetic_esg.csv"
 EUI = "ENERGY_INTENSITY_EUI"
 CARBON = "CARBON_INTENSITY_SCOPE2"
 RENEW = "RENEWABLE_SHARE"

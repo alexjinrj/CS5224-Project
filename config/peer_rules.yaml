@@ -1,6 +1,7 @@
 # Peer-group fallback rules — evaluated top to bottom, first rule meeting
 # min_peer_size wins. Every rule implicitly preserves compatibility:
-# same scope, same reporting period, same metric availability, canonical unit.
+# same scope, same reporting period, same metric availability, canonical unit,
+# same measurement-boundary class, and distinct declared measurement groups.
 #
 # Order follows the team's output contract (PR #1):
 # "If n < 5, fallback rules trigger region relaxation."

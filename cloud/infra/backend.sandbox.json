@@ -7,7 +7,7 @@
   "worker_command": [
     "python",
     "-m",
-    "spip.worker"
+    "spip.import_worker"
   ],
   "allowed_origins": [
     "https://d10rc41o4pb0h.cloudfront.net"
@@ -19,17 +19,17 @@
   "authorization_scopes": [
     "spip/access"
   ],
-  "api_image": "825990809862.dkr.ecr.ap-southeast-1.amazonaws.com/spip-backend@sha256:783dfcb73834f21846ac602eaab474ebc6c5baff3531b566a98dc77b96b10ce1",
-  "worker_image": "825990809862.dkr.ecr.ap-southeast-1.amazonaws.com/spip-backend@sha256:783dfcb73834f21846ac602eaab474ebc6c5baff3531b566a98dc77b96b10ce1",
+  "api_image": "825990809862.dkr.ecr.ap-southeast-1.amazonaws.com/spip-backend@sha256:203abf6b85b8d8648010ebe84c9299a99b4b32ddc1b82ff2214d11098bde5191",
+  "worker_image": "825990809862.dkr.ecr.ap-southeast-1.amazonaws.com/spip-backend@sha256:203abf6b85b8d8648010ebe84c9299a99b4b32ddc1b82ff2214d11098bde5191",
   "job_lease_seconds": 840,
   "persist_uploads": true,
   "autoscaling_enabled": true,
   "api_max_tasks": 3,
   "worker_max_tasks": 4,
-  "worker_cpu": 2048,
-  "worker_memory_mib": 8192,
-  "alert_emails": [
-    "alex.jin@u.nus.edu",
-    "auxane.baptiste@u.nus.edu"
-  ]
+  "worker_cpu": 1024,
+  "worker_memory_mib": 4096,
+  "alert_emails": [],
+  "worker_min_tasks": 1,
+  "import_queue_name": "spip-sandbox-cloud-imports",
+  "import_dlq_name": "spip-sandbox-cloud-imports-dlq"
 }

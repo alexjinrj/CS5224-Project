@@ -31,6 +31,8 @@ class MetricObservation(BaseModel):
 
     value: float = Field(ge=0.0, description="Reported value, must be non-negative")
     unit: str = Field(min_length=1)
+    measurement_boundary: str = "SOURCE_ASSET"
+    measurement_group_id: Optional[str] = None
     source: Optional[str] = Field(
         default=None, description="Where the observation came from (report/dataset/curation)"
     )

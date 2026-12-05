@@ -70,11 +70,11 @@ function getJsonErrorMessage(response, fallbackMessage) {
     case 403:
       return classifyApiError('HTTP 403').message
     case 404:
-      return 'The requested upload resource is unavailable or not accessible.'
+      return 'The requested resource is unavailable or not accessible.'
     case 409:
-      return 'This upload request conflicts with an earlier idempotent retry. Reuse the same Idempotency-Key and request body.'
+      return 'This analysis request conflicts with an earlier request. Please select the target again.'
     case 503:
-      return fallbackMessage || 'The backend upload services are not configured or are temporarily unavailable.'
+      return fallbackMessage || 'The backend services are not configured or are temporarily unavailable.'
     default:
       return fallbackMessage
   }
@@ -98,157 +98,38 @@ async function readErrorDetails(response, fallbackMessage) {
   }
 
   if (response.status === 503 && !detail) {
-    return 'The backend upload services are not configured or are temporarily unavailable.'
+    return 'The backend services are not configured or are temporarily unavailable.'
   }
 
   return getJsonErrorMessage(response, detail || fallbackMessage)
 }
 
-export async function realCsvUploadHandler(
-  file,
-  {
-    entityId,
-    reportingYear,
-    idempotencyKey,
-    onProgress,
-    pollIntervalMs = 1500,
-    timeoutMs = 180000,
-    attempt = {},
-    apiFetch = authenticatedFetch,
-    fetcher = fetch,
-    baseUrl = API_BASE_URL,
-  } = {}
-) {
-  if (!file) {
-    throw new Error('Select a CSV file before uploading.')
-  }
-
-  if (!entityId || !reportingYear) {
-    throw new Error('Select a valid property and reporting year before uploading.')
-  }
-
-  const resolvedIdempotencyKey = idempotencyKey || createIdempotencyKey()
-
-  try {
-    if (!attempt.uploadKey) {
-    onProgress?.('reserving', 'Reserving upload space...')
-
-    const reservationResponse = await apiFetch(`${baseUrl}/uploads`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-    })
-
-    if (!reservationResponse.ok) {
-      throw new Error(await readErrorDetails(reservationResponse, 'Failed to reserve an upload slot.'))
-    }
-
-    const reservation = await reservationResponse.json()
-    if (!reservation?.upload_url || !reservation?.key) {
-      throw new Error('The upload reservation did not include a valid presigned URL.')
-    }
-
-    onProgress?.('uploading', 'Uploading your CSV file to storage...')
-
-    const putResponse = await fetcher(reservation.upload_url, {
-      method: 'PUT',
-      headers: { 'Content-Type': reservation.content_type || 'text/csv' },
-      body: file,
-    })
-
-    if (!putResponse.ok) {
-      throw new Error(
-        'The CSV upload to storage failed or the presigned URL expired. Please try again.'
-      )
-    }
-
-    attempt.uploadKey = reservation.key
-    }
-
-    const jobRequestBody = {
-      upload_key: attempt.uploadKey,
-      entity_id: entityId,
-      reporting_year: Number(reportingYear),
-      scope: 'asset',
-    }
-
-    onProgress?.('queued', 'Upload complete. Submitting the processing job...')
-
-    let job = attempt.job
-    if (!job) {
-    const jobResponse = await apiFetch(`${baseUrl}/jobs`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Idempotency-Key': resolvedIdempotencyKey,
-      },
-      body: JSON.stringify(jobRequestBody),
-    })
-
-    if (!jobResponse.ok) {
-      throw new Error(await readErrorDetails(jobResponse, 'The upload job could not be submitted.'))
-    }
-
-    job = await jobResponse.json()
-    if (!job?.job_id) {
-      throw new Error('The job submission did not return a valid job identifier.')
-    }
-
-    attempt.job = job
-    }
-
-    const startedAt = Date.now()
-    onProgress?.('queued', 'Your CSV is queued for processing. Waiting for the result...')
-    onProgress?.('processing', 'Processing your CSV file...')
-
-    while (Date.now() - startedAt < timeoutMs) {
-      await new Promise((resolve) => setTimeout(resolve, pollIntervalMs))
-
-      const statusResponse = await apiFetch(`${baseUrl}/jobs/${encodeURIComponent(job.job_id)}`, {
-        method: 'GET',
-      })
-
-      if (!statusResponse.ok) {
-        throw new Error(await readErrorDetails(statusResponse, 'The job status could not be loaded.'))
-      }
-
-      const currentJob = await statusResponse.json()
-      const currentStatus = currentJob?.status
-
-      if (currentStatus === 'SUCCEEDED') {
-        if (!currentJob?.result) {
-          throw new Error('The job reached SUCCEEDED without a valid result payload.')
-        }
-
-        onProgress?.('completed', 'Upload processed successfully.')
-        return {
-          message: 'CSV upload processed successfully.',
-          status: 'SUCCEEDED',
-          jobId: job.job_id,
-          result: currentJob.result,
-        }
-      }
-
-      if (currentStatus === 'FAILED') {
-        const errorMessage = currentJob?.error || 'The upload job failed asynchronously without a detailed backend error.'
-        onProgress?.('failed', errorMessage)
-        throw new Error(errorMessage)
-      }
-
-      onProgress?.('processing', 'Processing your CSV file...')
-    }
-
-    const error = new Error('Your job is still pending. Retry to continue checking the same job.')
-    error.pending = true
-    throw error
-  } catch (error) {
-    const message =
-      error instanceof Error
-        ? error.message
-        : 'The CSV upload could not be completed because of an unexpected error.'
-
-    onProgress?.(error.pending ? 'pending' : 'failed', message)
-    throw error
-  }
+async function requestJson(url, options, apiFetch) {
+  const response = await apiFetch(url, options)
+  if (!response.ok) throw new Error(await readErrorDetails(response, `API returned HTTP ${response.status}`))
+  return response.json()
 }
 
-export default realCsvUploadHandler
+export async function importCsv(file, { apiFetch = authenticatedFetch, objectFetch = fetch, baseUrl = API_BASE_URL, attempt = {} } = {}) {
+  attempt.idempotencyKey ||= createIdempotencyKey('spip-upload')
+  const config = await requestJson(`${baseUrl}/imports/config`, undefined, apiFetch)
+  if (config.mode === 's3') {
+    if (!attempt.source) {
+      const bytes = await file.arrayBuffer()
+      const digest = await crypto.subtle.digest('SHA-256', bytes)
+      const sha256 = Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('')
+      const upload = await requestJson(`${baseUrl}/uploads`, { method: 'POST' }, apiFetch)
+      // The signed URL supplies authentication; never forward Cognito tokens to S3.
+      const response = await objectFetch(upload.upload_url, { method: 'PUT', body: file, headers: { 'Content-Type': 'text/csv' } })
+      if (!response.ok) throw new Error('The file could not be uploaded. Please retry.')
+      const version = response.headers.get('x-amz-version-id')
+      if (!version) throw new Error('The uploaded file version could not be confirmed. Please retry.')
+      attempt.source = { key: upload.key, version_id: version, sha256, size: file.size, filename: file.name }
+    }
+    return requestJson(`${baseUrl}/imports/s3`, { method: 'POST', body: JSON.stringify(attempt.source),
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': attempt.idempotencyKey } }, apiFetch)
+  }
+  const body = new FormData()
+  body.append('file', file)
+  return requestJson(`${baseUrl}/imports`, { method: 'POST', body, headers: { 'Idempotency-Key': attempt.idempotencyKey } }, apiFetch)
+}

@@ -1,0 +1,13 @@
+# Reviewed source facts only. Unlisted Combined components have an UNKNOWN parent.
+# Never infer parentage from proximity, similar names or a shared postal prefix.
+reviews:
+  SG_039594_LATEST_690:
+    expected_name: 'Marina Square Shopping Mall (Excluding Mandarin Oriental, Park Royal Collection, Pan Pacific)'
+    measurement_boundary: UNRESOLVED
+    boundary_note: 'Name excludes three hotels, while the source also reports 1,300 hotel rooms and a positive hotel GFA share. The included buildings and energy/GFA boundary require source clarification; no parent link to Mandarin Oriental is asserted.'
+    evidence: 'data/raw/bca-bebr-data.xlsx#Dataset!A692:AM692'
+  SG_038987_LATEST_734:
+    expected_name: "Suntec Tower One,\nSuntec Tower Two,\nSuntec Tower Three,\nSuntec Tower Four,\nSuntec Tower Five,\nSuntec Retail Mall"
+    measurement_boundary: AGGREGATED_DEVELOPMENT
+    boundary_note: 'The source reporting-unit name explicitly includes five office towers and the retail mall. Keep this development value once; it is not a value for any individual tower. The separate convention centre is NOT assigned to this group without evidence.'
+    evidence: 'data/raw/bca-bebr-data.xlsx#Dataset!A736:D736'

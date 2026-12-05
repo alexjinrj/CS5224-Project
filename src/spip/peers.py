@@ -58,6 +58,7 @@ class PeerSelector:
             "scope": target.scope.value,
             "reporting_period": target.reporting_period,
             "unit": t_metric.canonical_unit if t_metric else "n/a",
+            "measurement_boundary": t_metric.measurement_boundary if t_metric else "n/a",
         }
         if t_metric is None:
             return PeerGroup(
@@ -74,8 +75,18 @@ class PeerSelector:
             and c.scope == target.scope
             and c.reporting_period == target.reporting_period
             and metric in c.metrics
+            and c.metrics[metric].measurement_boundary == t_metric.measurement_boundary
+            and (c.metrics[metric].measurement_group_id or c.entity_id)
+                != (t_metric.measurement_group_id or target.entity_id)
         ]
 
+        # One reporting group is one peer, even if aliases/components were supplied.
+        grouped = {}
+        for candidate in sorted(base, key=lambda c: c.entity_id):
+            group_id = candidate.metrics[metric].measurement_group_id or candidate.entity_id
+            if group_id not in grouped or candidate.entity_id == group_id:
+                grouped[group_id] = candidate
+        base = list(grouped.values())
         for rule in self.rules.fallback_rules:
             peers = [
                 c

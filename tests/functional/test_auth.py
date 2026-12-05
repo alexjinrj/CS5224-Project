@@ -75,7 +75,7 @@ def test_claim_checks_reject_wrong_token_use_client_and_scope():
 
 @pytest.fixture
 def tenant_a(monkeypatch):
-    monkeypatch.setattr(api, "_datasource", CsvDataSource("tests/fixtures_tenants.csv"))
+    monkeypatch.setattr(api, "_datasource", CsvDataSource("tests/functional/fixtures/tenants.csv"))
     monkeypatch.setattr(
         api, "_authenticator", Authenticator(enabled=False, demo_tenant="tenant_a")
     )

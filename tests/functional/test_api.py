@@ -1,10 +1,24 @@
 from fastapi.testclient import TestClient
 import pandas as pd
+import pytest
+from spip.local_store import LocalStore
 
 from spip import api
 from spip.api import app
 
 client = TestClient(app)
+
+
+@pytest.fixture(scope='module')
+def prepared_store(tmp_path_factory):
+    store = LocalStore(tmp_path_factory.mktemp('api')/'db', 'data/cleaned/public_esg_baseline.csv')
+    store.prepare_statistics(api.METRICS, api.RULES)
+    return store
+
+
+@pytest.fixture(autouse=True)
+def datasource(prepared_store, monkeypatch):
+    monkeypatch.setattr(api, '_datasource', prepared_store)
 
 
 def test_health():
@@ -37,7 +51,7 @@ def test_get_analysis_rejects_bad_scope():
 
 
 def test_post_upload_their_format():
-    with open("tests/fixtures_their.csv", "rb") as fh:
+    with open("tests/functional/fixtures/their.csv", "rb") as fh:
         r = client.post(
             "/analyze",
             params={"entity_id": "TGT_BUILD", "reporting_year": 2025},
@@ -50,7 +64,7 @@ def test_post_upload_their_format():
 
 
 def test_post_upload_unknown_metric_rejected():
-    with open("tests/fixtures_unknown_metric.csv", "rb") as fh:
+    with open("tests/functional/fixtures/unknown_metric.csv", "rb") as fh:
         r = client.post(
             "/analyze",
             params={"entity_id": "BAD_1"},
@@ -61,7 +75,7 @@ def test_post_upload_unknown_metric_rejected():
 
 
 def test_post_upload_entity_not_found():
-    with open("tests/fixtures_their.csv", "rb") as fh:
+    with open("tests/functional/fixtures/their.csv", "rb") as fh:
         r = client.post(
             "/analyze",
             params={"entity_id": "NOPE"},
@@ -89,7 +103,7 @@ def test_entities_can_be_filtered_by_scope():
     assert client.get("/entities", params={"scope": "planet"}).status_code == 422
 
 
-def test_analysis_result_is_cached(monkeypatch):
+def test_analysis_reads_indexed_statistics_without_running_full_engine(monkeypatch):
     calls = []
     real = api._analyse
     monkeypatch.setattr(api, "_analyse", lambda *a, **k: calls.append(1) or real(*a, **k))
@@ -100,7 +114,7 @@ def test_analysis_result_is_cached(monkeypatch):
     second = client.get("/analysis/SG_228218_LATEST_6", params=params)
 
     assert first.status_code == second.status_code == 200
-    assert len(calls) == 1
+    assert len(calls) == 0
     assert first.json() == second.json()
 
 

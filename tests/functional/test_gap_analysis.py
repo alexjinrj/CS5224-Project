@@ -6,7 +6,7 @@ import pytest
 from spip.gap_analysis import run_gap_analysis
 from spip.schemas import ReportingScope
 
-DATA = "data/synthetic_esg.csv"
+DATA = "tests/functional/fixtures/synthetic_esg.csv"
 METRICS = "config/metrics.yaml"
 RULES = "config/peer_rules.yaml"
 EUI = "ENERGY_INTENSITY_EUI"

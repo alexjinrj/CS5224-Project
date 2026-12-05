@@ -1,0 +1,132 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { beforeEach, expect, it, vi } from 'vitest'
+import App from '../App'
+import CsvUpload from './CsvUpload'
+import { authenticatedFetch } from '../auth'
+import { importCsv } from './csvUploadHandler'
+import { readPublishedAnalysis } from './analysisReader'
+import { webcrypto } from 'node:crypto'
+
+vi.mock('../auth', () => ({ authenticatedFetch: vi.fn() }))
+
+const job = { job_id: 'upload1', filename: 'new.csv', status: 'QUEUED', stage: 'QUEUED' }
+const summary = { inserted: 2, updated: 0, duplicates: 0, targets: [
+  { entity_id: 'NEW', entity_name: 'New Tower', reporting_year: 2026, reporting_scope: 'asset' },
+] }
+const report = { entity_id: 'NEW', reporting_year: 2026, metrics: [] }
+const json = (body, status=200) => ({ ok: true, status, json: async () => body })
+const file = () => new File(['entity_id,reporting_year\nNEW,2026'], 'new.csv', { type: 'text/csv' })
+
+beforeEach(() => { vi.clearAllMocks(); sessionStorage.clear() })
+
+it('submits a file without choosing a property and reuses the upload key after network failure', async () => {
+  const submit = vi.fn().mockRejectedValueOnce(new Error('Network error')).mockResolvedValueOnce(json(job,202))
+  const apiFetch = vi.fn((url, options) => url.endsWith('/config') ? Promise.resolve(json({mode:'multipart'})) : submit(url, options))
+  const attempt = {}
+  await expect(importCsv(file(), { apiFetch, baseUrl: '/api', attempt })).rejects.toThrow('Network error')
+  expect(await importCsv(file(), { apiFetch, baseUrl: '/api', attempt })).toEqual(job)
+  expect(submit.mock.calls[0][0]).toBe('/api/imports')
+  expect(submit.mock.calls[0][1].body.get('file').name).toBe('new.csv')
+  expect(submit.mock.calls[0][1].headers['Idempotency-Key']).toBe(submit.mock.calls[1][1].headers['Idempotency-Key'])
+})
+
+it('shows immediate upload errors without reporting processing success', async () => {
+  const apiFetch = vi.fn().mockResolvedValue({ ok: false, status: 503, text: async () => JSON.stringify({ detail: 'Upload service is unavailable' }) })
+  await expect(importCsv(file(), { apiFetch })).rejects.toThrow('Upload service is unavailable')
+})
+
+it('uploads independently of the catalogue with no second analysis action', async () => {
+  const importHandler = vi.fn().mockResolvedValue(job)
+  const onImportSuccess = vi.fn()
+  render(<CsvUpload importHandler={importHandler} onImportSuccess={onImportSuccess} />)
+  fireEvent.change(screen.getByLabelText('Choose a CSV file'), { target: { files: [file()] } })
+  fireEvent.click(screen.getByRole('button', { name: 'Upload data' }))
+  expect(await screen.findByText('Upload received. Your results will update automatically.')).toBeVisible()
+  expect(onImportSuccess).toHaveBeenCalledWith(job)
+  expect(screen.queryByRole('button', { name: 'Run analysis' })).toBeNull()
+})
+
+it('keeps the selected file while upload acceptance is pending', async () => {
+  let finish
+  const importHandler = vi.fn(() => new Promise((resolve) => { finish = resolve }))
+  render(<CsvUpload importHandler={importHandler} />)
+  fireEvent.change(screen.getByLabelText('Choose a CSV file'), { target: { files: [file()] } })
+  fireEvent.click(screen.getByRole('button', { name: 'Upload data' }))
+  expect(screen.getByText('new.csv')).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Uploading…' })).toBeDisabled()
+  await act(async () => finish(job))
+  await screen.findByText('Upload received. Your results will update automatically.')
+})
+
+it('returns immediately to Dashboard and refreshes only when the worker publishes results', async () => {
+  let accepted=false, ready=false, finishStatus
+  authenticatedFetch.mockImplementation(async (url, options = {}) => {
+    if (url.endsWith('/imports/config')) return json({mode:'multipart'})
+    if (url.includes('/entities')) return json({ entities: ready ? [{ entity_id: 'NEW', entity_name: 'New Tower', reporting_years: [2026], latest_reporting_year: 2026, scope: 'asset' }] : [] })
+    if (url.endsWith('/imports') && options.method==='POST') { accepted=true; return json(job,202) }
+    if (url.endsWith('/imports')) return accepted ? new Promise((resolve) => { finishStatus=resolve }) : json({jobs:[]})
+    if (url.includes('/analysis/NEW')) return json(report)
+    throw new Error(`Unexpected request ${url}`)
+  })
+  render(<App />)
+  await screen.findByText(/No properties/)
+  fireEvent.click(screen.getByRole('button', { name: 'Upload Data' }))
+  fireEvent.change(screen.getByLabelText('Choose a CSV file'), { target: { files: [file()] } })
+  fireEvent.click(screen.getByRole('button', { name: 'Upload data' }))
+  expect(await screen.findByText('Updating your data…')).toBeVisible()
+  expect(screen.getByRole('heading', { name: 'Property ESG Dashboard' })).toBeVisible()
+  await waitFor(() => expect(finishStatus).toBeTypeOf('function'))
+  ready=true
+  await act(async () => finishStatus(json({jobs:[{...job,status:'SUCCEEDED',summary}]})))
+  expect(await screen.findByRole('heading', { name: 'ESG Metrics Overview' })).toBeVisible()
+  expect(screen.getByLabelText(/select property/i)).toHaveValue('New Tower (NEW)')
+  expect(screen.queryByText('Updating your data…')).toBeNull()
+  expect(authenticatedFetch.mock.calls.some(([url]) => url.includes('/analysis-jobs'))).toBe(false)
+})
+
+it('uploads to versioned S3 without forwarding auth and retries confirmation without reuploading', async () => {
+  const selected = file()
+  selected.arrayBuffer = async () => new TextEncoder().encode('csv').buffer
+  const original = globalThis.crypto
+  vi.stubGlobal('crypto', webcrypto)
+  try {
+    let confirmed = false
+    const apiFetch = vi.fn(async (url) => {
+      if (url.endsWith('/config')) return json({mode:'s3'})
+      if (url.endsWith('/uploads')) return json({key:'tenants/A/uploads/file.csv',upload_url:'https://objects.example/signed'})
+      if (!confirmed) { confirmed=true; throw new Error('confirmation response lost') }
+      return json(job,202)
+    })
+    const objectFetch = vi.fn().mockResolvedValue({ok:true,headers:new Headers({'x-amz-version-id':'v1'})})
+    const attempt = {}
+    await expect(importCsv(selected,{apiFetch,objectFetch,attempt})).rejects.toThrow('response lost')
+    expect(await importCsv(selected,{apiFetch,objectFetch,attempt})).toEqual(job)
+    expect(objectFetch).toHaveBeenCalledTimes(1)
+    expect(objectFetch.mock.calls[0][1].headers).toEqual({'Content-Type':'text/csv'})
+    const confirmations = apiFetch.mock.calls.filter(([url]) => url.endsWith('/imports/s3'))
+    expect(JSON.parse(confirmations[0][1].body)).toMatchObject({version_id:'v1',filename:'new.csv',size:selected.size})
+    expect(JSON.parse(confirmations[0][1].body).sha256).toMatch(/^[0-9a-f]{64}$/)
+    expect(confirmations[0][1].headers['Idempotency-Key']).toBe(confirmations[1][1].headers['Idempotency-Key'])
+  } finally {
+    vi.stubGlobal('crypto', original)
+  }
+})
+
+it('restores the updating indicator after a reload and exposes asynchronous validation failures', async () => {
+  sessionStorage.setItem('spip.pendingUpload',job.job_id)
+  authenticatedFetch.mockImplementation(async (url) => url.includes('/entities') ? json({entities:[]}) : json({jobs:[job]}))
+  const {unmount}=render(<App />)
+  expect(await screen.findByText('Updating your data…')).toBeVisible()
+  unmount()
+  authenticatedFetch.mockImplementation(async (url) => url.includes('/entities') ? json({entities:[]}) : json({jobs:[{...job,status:'FAILED',error:'Row 2: unsupported unit'}]}))
+  render(<App />)
+  expect(await screen.findByText('Row 2: unsupported unit')).toBeVisible()
+  expect(screen.queryByText('Updating your data…')).toBeNull()
+})
+
+it('waits for published statistics rather than displaying an empty 202 report', async () => {
+  const apiFetch=vi.fn().mockResolvedValueOnce(json({status:'UPDATING'},202)).mockResolvedValueOnce(json(report))
+  const response=await readPublishedAnalysis('/analysis/NEW',{apiFetch})
+  expect(await response.json()).toEqual(report)
+  expect(apiFetch).toHaveBeenCalledTimes(2)
+})

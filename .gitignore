@@ -14,3 +14,6 @@ cdk.out/
 *.egg-info/
 /dist/
 /build/
+
+/data/local/
+/tests/user/output/

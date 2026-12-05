@@ -199,7 +199,7 @@ def build_authenticator(environ: dict[str, str] | None = None) -> Authenticator:
     if not enabled:
         return Authenticator(
             enabled=False,
-            demo_tenant=env.get("SPIP_DEMO_TENANT", PUBLIC_TENANT),
+            demo_tenant=env.get("SPIP_DEMO_TENANT", "LOCAL" if not env.get("SPIP_PUBLIC_DATABASE_URL") else PUBLIC_TENANT),
         )
 
     audiences = tuple(

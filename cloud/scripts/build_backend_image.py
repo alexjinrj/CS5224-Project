@@ -13,7 +13,9 @@ from pathlib import Path
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--ref", required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--ref")
+    source.add_argument('--workspace', action='store_true', help='Build the reviewed working tree and record its content hash')
     parser.add_argument("--repository", required=True)
     parser.add_argument("--profile", default="sandbox")
     parser.add_argument("--source-repo", type=Path)
@@ -24,7 +26,16 @@ def main():
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
     source_root = (args.source_repo or root).resolve()
-    sha = subprocess.check_output(["git", "rev-parse", args.ref + "^{commit}"], cwd=source_root, text=True).strip()
+    sha = subprocess.check_output(["git", "rev-parse", (args.ref or 'HEAD') + "^{commit}"], cwd=source_root, text=True).strip()
+    workspace_files = []
+    if args.workspace:
+        for name in ('src', 'config', 'migrations', 'pyproject.toml', 'uv.lock', 'data/cleaned/public_esg_baseline.csv'):
+            path = source_root/name
+            workspace_files.extend([path] if path.is_file() else [p for p in path.rglob('*') if p.is_file() and '__pycache__' not in p.parts and p.suffix != '.pyc'])
+        fingerprint = hashlib.sha256()
+        for path in sorted(workspace_files):
+            fingerprint.update(str(path.relative_to(source_root)).encode()+b'\0'+path.read_bytes()+b'\0')
+        sha = 'workspace-' + fingerprint.hexdigest()
     support_digest = hashlib.sha256(b"".join((root / "cloud/runtime" / name).read_bytes()
         for name in ("runtime.Dockerfile", "entrypoint.py", "operations.py"))).hexdigest()
     image_tag = sha + "-" + support_digest[:12]
@@ -36,9 +47,17 @@ def main():
     tag = args.repository + ":" + image_tag
     with tempfile.TemporaryDirectory(prefix="spip-backend-") as directory:
         context = Path(directory)
-        archive = subprocess.check_output(["git", "archive", sha], cwd=source_root)
-        with tarfile.open(fileobj=io.BytesIO(archive)) as source:
-            source.extractall(context, filter="data")
+        if args.workspace:
+            for path in workspace_files:
+                target = context/path.relative_to(source_root)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, target)
+            if args.test:
+                shutil.copytree(source_root/'tests', context/'tests', ignore=shutil.ignore_patterns('__pycache__','output'))
+        else:
+            archive = subprocess.check_output(["git", "archive", sha], cwd=source_root)
+            with tarfile.open(fileobj=io.BytesIO(archive)) as source:
+                source.extractall(context, filter="data")
         support = context / ".cloud"
         support.mkdir()
         for name in ("entrypoint.py", "operations.py"):
@@ -50,7 +69,7 @@ def main():
                 "--mount", f"type=bind,src={context / 'tests'},dst=/app/tests,readonly",
                 "--mount", f"type=bind,src={context / 'data'},dst=/app/data,readonly",
                 "--mount", f"type=bind,src={context / 'pyproject.toml'},dst=/app/pyproject.toml,readonly",
-                tag, "python", "-m", "pytest", "-q", "-p", "no:cacheprovider"], check=True)
+                tag, "python", "-m", "pytest", "-q", "-p", "no:cacheprovider", *(['tests/functional'] if args.workspace else [])], check=True)
     metadata = {"backend_commit": sha, "cloud_support_sha256": support_digest, "tag": tag}
     if args.build_only:
         args.output.write_text(json.dumps(metadata, indent=2) + "\n")

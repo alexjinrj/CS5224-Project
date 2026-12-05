@@ -1,6 +1,7 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import EntitySelector from './EntitySelector'
+import { MeasurementBoundary, MetricEvidence } from './MeasurementBoundary'
 import { getEntityDisplayName, getReportingYears } from './entityUtils'
 import {
   BarChart,
@@ -13,7 +14,7 @@ import {
 } from 'recharts'
 
 import { API_BASE_URL } from '../api'
-import { authenticatedFetch } from '../auth'
+import { readPublishedAnalysis } from './analysisReader'
 
 const METRICS = [
   {
@@ -141,7 +142,7 @@ function PropertyComparison({ entities, entitiesLoading, entitiesError }) {
     async function loadComparison() {
       try {
         const fetchProperty = async (entityId) => {
-          const response = await authenticatedFetch(
+          const response = await readPublishedAnalysis(
             `${API_BASE_URL}/analysis/${encodeURIComponent(entityId)}` +
               `?scope=asset&reporting_year=${encodeURIComponent(reportingYear)}`,
             { signal: controller.signal }
@@ -156,10 +157,14 @@ function PropertyComparison({ entities, entitiesLoading, entitiesError }) {
           return response.json()
         }
 
-        const [first, second] = await Promise.all([
+        let [first, second] = await Promise.all([
           fetchProperty(property1),
           fetchProperty(property2)
         ])
+        while (!controller.signal.aborted && (first.data_revision !== second.data_revision || first.statistics_version !== second.statistics_version)) {
+          await new Promise((resolve) => setTimeout(resolve, 250))
+          ;[first, second] = await Promise.all([fetchProperty(property1), fetchProperty(property2)])
+        }
 
         if (!controller.signal.aborted) {
           setComparisonResult({
@@ -205,6 +210,8 @@ function PropertyComparison({ entities, entitiesLoading, entitiesError }) {
     isUsable(firstMetric) &&
     isUsable(secondMetric) &&
     firstMetric.canonical_unit === secondMetric.canonical_unit &&
+    (firstMetric.data_quality?.measurement_boundary || 'SOURCE_ASSET') ===
+      (secondMetric.data_quality?.measurement_boundary || 'SOURCE_ASSET') &&
     first?.reporting_year === second?.reporting_year &&
     firstMetric.performance_direction ===
       secondMetric.performance_direction
@@ -367,6 +374,8 @@ function PropertyComparison({ entities, entitiesLoading, entitiesError }) {
               {' '}— Reporting Year: {reportingYear}
             </p>
 
+            <MeasurementBoundary data={first} />
+            <MeasurementBoundary data={second} />
             <div className="table-wrapper">
               <table className="comparison-table">
                 <thead>
@@ -390,12 +399,14 @@ function PropertyComparison({ entities, entitiesLoading, entitiesError }) {
                           {isUsable(a)
                             ? `${formatNumber(a.standardised_value)} ${a.canonical_unit}`
                             : 'Unavailable'}
+                          <MetricEvidence metric={a} />
                         </td>
 
                         <td>
                           {isUsable(b)
                             ? `${formatNumber(b.standardised_value)} ${b.canonical_unit}`
                             : 'Unavailable'}
+                          <MetricEvidence metric={b} />
                         </td>
                       </tr>
                     )
@@ -443,7 +454,7 @@ function PropertyComparison({ entities, entitiesLoading, entitiesError }) {
             ) : (
               <p className="comparison-note">
                 This metric cannot be compared because one or both
-                properties have missing or incompatible data.
+                properties have missing data, incompatible units or different measurement boundaries.
               </p>
             )}
           </div>

@@ -18,6 +18,8 @@ class HarmonisedMetric:
     source_unit: str
     conversion_factor: float
     source: Optional[str] = None
+    measurement_boundary: str = "SOURCE_ASSET"
+    measurement_group_id: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -44,27 +46,31 @@ def _opt(value) -> Optional[str]:
 
 def load_records(path: str | Path) -> list[ESGRecord]:
     """Parse the long-format CSV into one ESGRecord per entity/period."""
+    return records_from_dataframe(pd.read_csv(path))
+
+
+def records_from_dataframe(df: pd.DataFrame) -> list[ESGRecord]:
+    """Build records in memory, retaining entities with only missing metrics."""
     merged: dict[tuple, ESGRecord] = {}
-    df = pd.read_csv(path)
     for row in df.to_dict(orient="records"):
-        key = (row["entity_id"], row["reporting_period"])
-        obs = MetricObservation(
-            value=float(row["value"]),
-            unit=row["unit"],
-            source=_opt(row.get("source")),
-        )
-        if key in merged:
-            merged[key].metrics[row["metric"]] = obs
-        else:
+        key = (str(row["entity_id"]), str(row["reporting_period"]), row["scope"])
+        if key not in merged:
             merged[key] = ESGRecord(
-                entity_id=row["entity_id"],
+                entity_id=str(row["entity_id"]),
                 scope=ReportingScope(row["scope"]),
                 reporting_period=str(row["reporting_period"]),
-                region=_opt(row["region"]),
-                property_type=_opt(row["property_type"]),
-                certification=_opt(row["certification"]),
-                metrics={row["metric"]: obs},
+                region=_opt(row.get("region")),
+                property_type=_opt(row.get("property_type")),
+                certification=_opt(row.get("certification")),
             )
+        if pd.notna(row.get("value")):
+            merged[key].metrics[row["metric"]] = MetricObservation(
+                value=float(row["value"]), unit=row["unit"], source=_opt(row.get("source")),
+                measurement_boundary=_opt(row.get("measurement_boundary")) or "SOURCE_ASSET",
+                measurement_group_id=_opt(row.get("measurement_group_id")),
+            )
+        else:
+            merged[key].metrics.pop(row["metric"], None)
     return list(merged.values())
 
 
@@ -102,6 +108,8 @@ def harmonise_records(
                 source_unit=obs.unit,
                 conversion_factor=factor,
                 source=obs.source,
+                measurement_boundary=obs.measurement_boundary,
+                measurement_group_id=obs.measurement_group_id or rec.entity_id,
             )
         out.append(
             HarmonisedRecord(

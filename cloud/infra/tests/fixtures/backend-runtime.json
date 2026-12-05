@@ -9,7 +9,7 @@
   "worker_command": [
     "python",
     "-m",
-    "spip.worker"
+    "spip.import_worker"
   ],
   "jwt_issuer": "https://issuer.example.invalid",
   "jwt_audience": [
@@ -17,5 +17,7 @@
   ],
   "authorization_scopes": [
     "spip/access"
-  ]
+  ],
+  "import_queue_name": "spip-sandbox-cloud-imports",
+  "import_dlq_name": "spip-sandbox-cloud-imports-dlq"
 }

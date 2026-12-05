@@ -14,7 +14,8 @@ def stacks(runtime=False, persist_uploads=False, autoscaling_enabled=False, **re
         allowed_origins=("https://example.cloudfront.net",),
         api_image="825990809862.dkr.ecr.ap-southeast-1.amazonaws.com/api@sha256:" + "a" * 64,
         worker_image="825990809862.dkr.ecr.ap-southeast-1.amazonaws.com/worker@sha256:" + "b" * 64,
-        worker_command=("python", "-m", "spip.worker"), jwt_issuer="https://issuer.example",
+        import_queue_name="spip-sandbox-cloud-imports", import_dlq_name="spip-sandbox-cloud-imports-dlq",
+        worker_command=("python", "-m", "spip.import_worker"), jwt_issuer="https://issuer.example",
         jwt_audience=("test-client",), authorization_scopes=("spip/access",),
     )
     app = cdk.App()
@@ -46,6 +47,12 @@ def test_data_boundary_and_retention():
         assert bucket["Properties"]["VersioningConfiguration"]["Status"] == "Enabled"
         assert all(bucket["Properties"]["PublicAccessBlockConfiguration"].values())
         assert "NotificationConfiguration" not in bucket["Properties"]
+    tenant = next(b for b in items(data, "AWS::S3::Bucket") if "LifecycleConfiguration" in b["Properties"])
+    rules = {r["Id"]: r for r in tenant["Properties"]["LifecycleConfiguration"]["Rules"]}
+    assert rules["ExpireTenantUploads"] == {"Id": "ExpireTenantUploads", "Prefix": "tenants/", "Status": "Enabled",
+        "ExpirationInDays": 30, "NoncurrentVersionExpiration": {"NoncurrentDays": 1},
+        "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 1}}
+    assert rules["RemoveExpiredDeleteMarkers"]["ExpiredObjectDeleteMarker"] is True
     # Only SG references may connect to PostgreSQL; no CIDR rule opens the database.
     rules = [v["Properties"] for v in items(data, "AWS::EC2::SecurityGroupIngress")]
     inline = [r for v in items(data, "AWS::EC2::SecurityGroup") for r in v["Properties"].get("SecurityGroupIngress", [])]
@@ -85,9 +92,9 @@ def test_application_cannot_receive_admin_or_migration_credentials():
     bootstrap = items(data, "AWS::ECS::TaskDefinition")[0]["Properties"]["ContainerDefinitions"][0]
     assert "SPIP_ADMIN_CREDENTIALS" in {secret["Name"] for secret in bootstrap["Secrets"]}
     routes = items(runtime, "AWS::ApiGatewayV2::Route")
-    assert len(routes) == 6
+    assert len(routes) == 8
     protected = [r for r in routes if r["Properties"]["RouteKey"] != "GET /health"]
-    assert len(protected) == 5
+    assert len(protected) == 7
     assert next(r for r in routes if r["Properties"]["RouteKey"] == "GET /health")["Properties"]["AuthorizationType"] == "NONE"
     assert all(r["Properties"]["AuthorizationType"] == "JWT" for r in protected)
     assert all(r["Properties"]["AuthorizationScopes"] == ["spip/access"] for r in protected)
@@ -107,7 +114,7 @@ def test_application_cannot_receive_admin_or_migration_credentials():
 
 @pytest.mark.parametrize("kwargs", [
     {"multi_az": "false"}, {"visibility_seconds": 0}, {"max_receive_count": True},
-    {"job_lease_seconds": 900},
+    {"job_lease_seconds": 900}, {"upload_retention_days": 1}, {"upload_retention_days": "30"},
     {"allowed_origins": ("*",)}, {"allowed_origins": ("http://example.com",)},
 ])
 def test_invalid_configuration_is_rejected(kwargs):
@@ -144,12 +151,12 @@ def test_autoscaling_is_independent_bounded_and_drains_safely():
     targets = items(runtime, "AWS::ApplicationAutoScaling::ScalableTarget")
     assert sorted(t["Properties"]["MaxCapacity"] for t in targets) == [3, 4]
     assert all("DesiredCount" not in s["Properties"] for s in items(runtime, "AWS::ECS::Service"))
-    # API keeps a warm floor of 1; the worker scales to zero when the queue drains.
-    assert sorted(t["Properties"]["MinCapacity"] for t in targets) == [0, 1]
+    # Both services retain a warm worker during cloud acceptance.
+    assert sorted(t["Properties"]["MinCapacity"] for t in targets) == [1, 1]
     api_target = next(t for t in targets if t["Properties"]["MaxCapacity"] == 3)
     worker_target = next(t for t in targets if t["Properties"]["MaxCapacity"] == 4)
     assert api_target["Properties"]["MinCapacity"] == 1
-    assert worker_target["Properties"]["MinCapacity"] == 0
+    assert worker_target["Properties"]["MinCapacity"] == 1
     policies = items(runtime, "AWS::ApplicationAutoScaling::ScalingPolicy")
     tracking = [p["Properties"]["TargetTrackingScalingPolicyConfiguration"] for p in policies if p["Properties"]["PolicyType"] == "TargetTrackingScaling"]
     assert {p["PredefinedMetricSpecification"]["PredefinedMetricType"] for p in tracking} == {"ECSServiceAverageCPUUtilization", "ALBRequestCountPerTarget"}
@@ -157,11 +164,11 @@ def test_autoscaling_is_independent_bounded_and_drains_safely():
     assert all(p["ScaleInCooldown"] == 120 and p["ScaleOutCooldown"] == 60 for p in tracking)
     step = [p["Properties"]["StepScalingPolicyConfiguration"] for p in policies if p["Properties"]["PolicyType"] == "StepScaling"]
     assert len(step) == 2
-    # Backlog policy only grows capacity; the drained policy sets exact capacity to 0.
+    # Backlog only grows capacity; draining preserves the configured warm floor.
     backlog = next(s for s in step if s["AdjustmentType"] == "ChangeInCapacity")
     drained_policy = next(s for s in step if s["AdjustmentType"] == "ExactCapacity")
     assert all(a["ScalingAdjustment"] > 0 for a in backlog["StepAdjustments"])
-    assert all(a["ScalingAdjustment"] == 0 for a in drained_policy["StepAdjustments"])
+    assert all(a["ScalingAdjustment"] == 1 for a in drained_policy["StepAdjustments"])
     assert drained_policy["Cooldown"] == 300
     # Drained alarm reacts in ~5 minutes (was 15) but still debounced across datapoints.
     drained = next(a["Properties"] for a in items(runtime, "AWS::CloudWatch::Alarm") if a["Properties"]["EvaluationPeriods"] == 5)
@@ -221,22 +228,12 @@ def test_task_roles_cannot_list_across_tenants():
             if any(a in ("s3:ListBucket", "s3:List*", "s3:*") for a in actions) and is_tenant_resource(st):
                 list_statements.append(st)
 
-    assert list_statements, "task roles should retain a (scoped) tenant-bucket ListBucket"
-    for st in list_statements:
-        condition = st.get("Condition") or {}
-        prefixes = condition.get("StringLike", {}).get("s3:prefix")
-        assert prefixes, (
-            "every tenant-bucket List must be constrained by s3:prefix; "
-            "an unscoped ListBucket leaks cross-tenant directory names"
-        )
-        # Prefixes stay inside the agreed tenant layout.
-        for p in (prefixes if isinstance(prefixes, list) else [prefixes]):
-            assert p.startswith("tenants/"), p
+    assert not list_statements, "API and Worker do not need tenant-bucket enumeration"
 
     # Object access remains confined to tenant-scoped prefixes (no bare bucket
     # root), so reads/writes cannot escape the tenants/ hierarchy either.
     policy_json = json.dumps([p["Properties"]["PolicyDocument"] for p in task_policies])
-    assert "s3:GetObject*" in policy_json
+    assert 's3:GetObjectVersion' in policy_json
     for st in (s for p in task_policies for s in p["Properties"]["PolicyDocument"]["Statement"]):
         actions = st.get("Action")
         actions = actions if isinstance(actions, list) else [actions]

@@ -391,8 +391,8 @@ class S3Uploader:
         }
 
     def read(self, key: str) -> bytes:
-        body = self.client.get_object(Bucket=self.bucket, Key=key)["Body"]
-        return body.read()
+        with self.client.get_object(Bucket=self.bucket, Key=key)["Body"] as body:
+            return body.read()
 
     def write_json(self, key: str, payload: bytes) -> None:
         self.client.put_object(Bucket=self.bucket, Key=key, Body=payload, ContentType="application/json")
@@ -409,8 +409,10 @@ class JobQueue:
     def client(self):
         if self._client is None:
             import boto3
-
-            self._client = boto3.client("sqs", region_name=os.environ.get("AWS_REGION"))
+            from botocore.config import Config
+            self._client = boto3.client("sqs", region_name=os.environ.get("AWS_REGION"),
+                config=Config(connect_timeout=3, read_timeout=25,
+                              retries={"mode": "standard", "total_max_attempts": 2}))
         return self._client
 
     def send(self, envelope: dict) -> None:

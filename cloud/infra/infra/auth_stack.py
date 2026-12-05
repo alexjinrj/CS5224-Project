@@ -2,6 +2,7 @@
 from urllib.parse import urlsplit
 from aws_cdk import CfnOutput, Duration, RemovalPolicy, Stack, aws_cognito as cognito
 from constructs import Construct
+from cdk_nag import NagSuppressions
 
 
 def validate_origin(origin):
@@ -32,6 +33,10 @@ class AuthStack(Stack):
             feature_plan=cognito.FeaturePlan.ESSENTIALS,
             deletion_protection=True, removal_policy=RemovalPolicy.RETAIN,
         )
+        NagSuppressions.add_resource_suppressions(self.pool, [
+            {'id':'AwsSolutions-COG2','reason':'Existing sandbox users retain optional TOTP MFA; this application migration does not force a new enrollment requirement.'},
+            {'id':'AwsSolutions-COG8','reason':'The reviewed course environment uses Cognito Essentials; upgrading to the paid Plus threat-protection tier is outside this migration.'},
+        ])
         access = cognito.ResourceServerScope(scope_name="access", scope_description="Call SPIP authenticated API")
         resource = self.pool.add_resource_server("ApiScopes", identifier="spip", scopes=[access])
         self.client = self.pool.add_client(

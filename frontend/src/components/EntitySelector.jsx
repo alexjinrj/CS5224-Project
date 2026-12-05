@@ -169,6 +169,8 @@ function EntitySelector({
               >
                 <span className="entity-result-name">
                   {entity.entity_name?.trim() || 'Unnamed property'}
+                  {entity.data_availability === 'NO_COMPARABLE_VALUES' && <small className="entity-data-note">No comparable data</small>}
+                  {entity.measurement_boundary === 'AGGREGATED_DEVELOPMENT' && <small className="entity-data-note">Development total</small>}
                 </span>
                 <span className="entity-result-id">{entity.entity_id}</span>
               </li>

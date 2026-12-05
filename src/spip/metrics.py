@@ -38,6 +38,8 @@ class MetricRegistry:
         raw = yaml.safe_load(Path(path).read_text(encoding="utf-8"))["metrics"]
         parsed: dict[str, MetricSpec] = {}
         for name, cfg in raw.items():
+            if cfg.get("factors", {}).get(cfg["canonical_unit"]) != 1.0:
+                raise ValueError(f"{name}: canonical unit must have an explicit identity conversion factor")
             parsed[name] = MetricSpec(
                 name=name,
                 canonical_unit=cfg["canonical_unit"],

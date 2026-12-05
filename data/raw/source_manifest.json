@@ -1,0 +1,22 @@
+{
+  "sources": [
+    {
+      "id": "BCA_BEBR_LATEST_XLSX",
+      "path": "data/raw/bca-bebr-data.xlsx",
+      "sha256": "f3f22b287709080e6fcde5933bf6d19faed95d9ec4ecf2fd58314d0495680d36",
+      "original_download_date": null,
+      "official_url": "https://go.gov.sg/bca-bebr-data",
+      "verified_on": "2026-12-04",
+      "official_download_sha256": "419a94e8ba1a03e96a1e13a3934508976945dd6ea75bf9a28dcab600d7dd842e",
+      "verification_note": "Frozen local snapshot preserved. The current official file omits Fort Canning Arts Centre, shifting later row numbers. Shared records including Mandarin Oriental, Marina Square and Suntec have been checked by name/postal code. Neither snapshot contains a component-to-parent mapping column."
+    },
+    {
+      "id": "BCA_BEBR_2020_CSV",
+      "path": "data/raw/Listing of Building Energy Performance Data 2020.csv",
+      "sha256": "bcf78cbfb9617e7187cbbb4c93cc64d9b1725368a74d430d4fa78c9876902ca9",
+      "original_download_date": null,
+      "official_url": "https://www1.bca.gov.sg/sustainability/legislation-on-environmental-sustainability-for-buildings/existing-buildings/building-energy-benchmarking-report/",
+      "verification_note": "Historical local snapshot; exact historical download URL/date were not recorded."
+    }
+  ]
+}

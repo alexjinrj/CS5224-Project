@@ -1,0 +1,191 @@
+"""Real PostgreSQL/role integration, run by test_backend_postgres.sh."""
+import hashlib
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+
+pytestmark = pytest.mark.skipif(not os.environ.get('SPIP_TEST_POSTGRES_PASSWORD'), reason='Disposable PostgreSQL required')
+
+
+@pytest.fixture(scope='module')
+def runtime():
+    # This module also gets collected by the minimal bootstrap venv, where the
+    # application is intentionally absent. The second script command runs it.
+    pytest.importorskip('spip')
+    from spip.postgres_store import PostgresStore, publish_runtime
+    from psycopg.conninfo import make_conninfo
+    def url(role, database='spip_tenant'):
+        return make_conninfo(host='localhost', dbname=database, user='spip_'+role,
+            password='test_only_'+role, sslmode='verify-full', sslrootcert=os.environ['PGSSLROOTCERT'])
+    publish_runtime(url('tenant_migrator'), url('public_migrator','spip_public'), 'tests/functional/fixtures/their.csv')
+    class Objects:
+        def __init__(self):
+            self.data = {}
+            self.client = self
+            self.bucket = 'test'
+        def get_object(self, **request):
+            assert request['VersionId'] == 'v1'
+            return {'Body': BytesIO(self.data[request['Key']])}
+    objects = Objects()
+    return PostgresStore(url('worker'), objects), PostgresStore(url('api'), objects), objects, url
+
+
+def upload(store, objects, tenant, filename='tower_a', key='first'):
+    from spip.import_pipeline import UploadJobs
+    body = Path('tests/user/data/'+filename+'.csv').read_bytes()
+    object_key = f'tenants/{tenant}/uploads/{filename}.csv'
+    objects.data[object_key] = body
+    sha = hashlib.sha256(body).hexdigest()
+    source = json.dumps(dict(key=object_key, version_id='v1', size=len(body), sha256=sha)).encode()
+    return UploadJobs(store).submit(tenant, source, filename+'.csv', key, request_hash=sha)
+
+
+def test_pg_import_atomic_statistics_snapshots_and_database_rls(runtime):
+    from spip.import_pipeline import UploadJobs, process_import
+    from spip.contract import analyse_dataframe_to_contract
+    import psycopg
+    store, api, objects, url = runtime
+    jobs = UploadJobs(store)
+    a = upload(api, objects, 'alpha')
+    upload(api, objects, 'beta', key='other')
+    class Queue:
+        def __init__(self): self.messages = []
+        def send(self, message): self.messages.append(message)
+    queue = Queue()
+    UploadJobs(api).dispatch(queue)
+    assert {m['tenant_id'] for m in queue.messages} >= {'alpha','beta'}
+    for message in queue.messages:
+        assert process_import(store, message, 'config/metrics.yaml','config/peer_rules.yaml') == 'SUCCEEDED'
+    report = api.report('alpha','USER_TEST_TOWER_A',2025,'asset','config/metrics.yaml','config/peer_rules.yaml')
+    visible = store.load('alpha')
+    visible = visible[visible.metric_code.ne('test')]  # Deliberately invalid legacy probe from test_postgres.py.
+    reference = analyse_dataframe_to_contract(visible, 'USER_TEST_TOWER_A', 'config/metrics.yaml','config/peer_rules.yaml',2025,'asset','alpha')
+    assert report['metrics'] == reference['metrics']
+    assert jobs.get('beta', a['job_id']) is None
+    assert 'USER_TEST_TOWER_A' in {row['entity_id'] for row in api.catalogue('alpha')}
+    with api.connection('alpha') as conn:
+        assert conn.execute("SELECT COUNT(*) FROM observation WHERE tenant_id='beta'").fetchone()[0] == 0
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        with api.connection('alpha') as conn:
+            conn.execute("UPDATE observation SET standardised_value=999 WHERE tenant_id='alpha'")
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        with store.connection('alpha') as conn:
+            conn.execute("INSERT INTO cohort_value VALUES ('beta','x','x',1)")
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        with api.connection('alpha') as conn:
+            conn.execute('SELECT * FROM tenant.observation')
+    with store.connection('alpha') as conn:
+        conn.execute("UPDATE observation SET standardised_value=999 WHERE tenant_id='PUBLIC'")
+        assert conn.execute("SELECT COUNT(*) FROM observation WHERE tenant_id='PUBLIC' AND standardised_value=999").fetchone()[0] == 0
+
+
+def test_pg_competing_claims_lease_recovery_and_version_fencing(runtime, tmp_path):
+    from spip.import_pipeline import UploadJobs
+    store, api, objects, url = runtime
+    job = upload(api, objects, 'parallel', key='race')
+    messages = store.reserve_dispatch()
+    message = next(m for m in messages if m['job_id']==job['job_id'])
+    jobs = UploadJobs(store)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        claims = list(pool.map(lambda _: jobs.claim('parallel',job['job_id'],dispatch_token=message['dispatch_token']),range(4)))
+    assert sum(claim is not None for claim in claims)==1
+    old_token = next(claim[1] for claim in claims if claim)
+    with store.connection('parallel') as conn:
+        conn.execute('UPDATE upload_job SET lease_until=0 WHERE job_id=?',(job['job_id'],))
+    recovered = next(m for m in store.reserve_dispatch() if m['job_id']==job['job_id'])
+    assert recovered['dispatch_token'] != message['dispatch_token']
+    assert not jobs.renew('parallel',job['job_id'],old_token)
+    old_rules = store.rules
+    store.rules = str(tmp_path/'rules.yaml')
+    Path(store.rules).write_text(Path(old_rules).read_text()+'\n# another worker version\n')
+    try:
+        with pytest.raises(RuntimeError,match='version mismatch'):
+            store.prepare_statistics('config/metrics.yaml',store.rules)
+    finally:
+        store.rules = old_rules
+
+
+def test_pg_upload_and_other_tenants_do_not_wait_for_an_active_data_transaction(runtime):
+    import threading
+    import time
+    from spip.import_pipeline import UploadJobs
+    store, api, objects, url = runtime
+    first = upload(api, objects, 'busy', key='busy-first')
+    upload(api, objects, 'other_busy', key='other-first')
+    jobs = UploadJobs(store)
+    claimed = jobs.claim('busy', first['job_id'])
+    with store.connection('busy') as conn:
+        conn.execute('UPDATE upload_job SET lease_until=extract(epoch FROM clock_timestamp())+0.15 WHERE job_id=?',(first['job_id'],))
+    ready, release = threading.Event(), threading.Event()
+    def write_transaction():
+        with store.connection('busy',write_scope='observations') as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            conn.execute('SELECT status,lease_token,lease_until FROM upload_job WHERE job_id=? AND tenant_id=?',(first['job_id'],'busy'))
+            ready.set()
+            release.wait(4)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        running = pool.submit(write_transaction)
+        assert ready.wait(2)
+        try:
+            time.sleep(.2)
+            started = time.monotonic()
+            second = upload(api, objects, 'busy', key='busy-second')
+            assert jobs.renew('busy',first['job_id'],claimed[1])
+            messages = store.reserve_dispatch()
+            assert any(m['tenant_id']=='other_busy' for m in messages)
+            assert not any(m['job_id']==second['job_id'] for m in messages)
+            assert jobs.claim('busy',first['job_id']) is None
+            assert time.monotonic()-started < 1.5
+        finally:
+            release.set()
+        running.result()
+
+
+def test_pg_tenant_erasure_removes_every_private_location_and_nothing_else(runtime):
+    import psycopg
+    from spip.import_pipeline import UploadJobs, process_import
+    from spip.tenant_erasure import ErasureRefused, erase_database
+    store, api, objects, url = runtime
+    migrator = url('tenant_migrator')
+    for tenant, key in (('erase_me', 'erase-1'), ('erase_keep', 'keep-1')):
+        upload(api, objects, tenant, key=key)
+    class Queue:
+        def __init__(self): self.messages = []
+        def send(self, message): self.messages.append(message)
+    queue = Queue()
+    UploadJobs(api).dispatch(queue)
+    for message in queue.messages:
+        if message['tenant_id'] in ('erase_me', 'erase_keep'):
+            assert process_import(store, message, 'config/metrics.yaml', 'config/peer_rules.yaml') == 'SUCCEEDED'
+    with psycopg.connect(migrator) as conn:  # legacy copies and a membership for the same tenant
+        conn.execute("SELECT set_config('app.tenant_id','erase_me',true)")
+        conn.execute("INSERT INTO app.observation(tenant_id,entity_id,reporting_scope,reporting_year,metric_code) "
+                     "VALUES ('erase_me','LEGACY','asset',2024,'eui')")
+        conn.execute("SELECT set_config('app.user_sub','erase-subject',true)")
+        conn.execute("INSERT INTO app.tenant_membership VALUES ('erase-subject','erase_me',true)")
+    def totals():
+        with psycopg.connect(migrator) as conn:
+            conn.execute("SELECT set_config('app.tenant_id','erase_keep',true)")
+            return {t: conn.execute('SELECT COUNT(*) FROM runtime.observation WHERE tenant_id=%s', (t,)).fetchone()[0]
+                    for t in ('PUBLIC', 'erase_keep')}
+    before = totals()
+    keep_report = api.report('erase_keep', 'USER_TEST_TOWER_A', 2025, 'asset', 'config/metrics.yaml', 'config/peer_rules.yaml')
+    preview = erase_database(migrator, 'erase_me', dry_run=True)
+    assert preview['runtime.observation'] > 0 and preview['runtime.cohort_value'] > 0
+    assert preview['app.observation'] == 1 and preview['app.tenant_membership'] == 1
+    assert erase_database(migrator, 'erase_me', dry_run=True) == preview  # dry run changed nothing
+    running = upload(api, objects, 'erase_me', key='erase-running')
+    UploadJobs(store).claim('erase_me', running['job_id'])
+    with pytest.raises(ErasureRefused):
+        erase_database(migrator, 'erase_me')
+    with store.connection('erase_me') as conn:
+        conn.execute("UPDATE upload_job SET status='FAILED' WHERE job_id=?", (running['job_id'],))
+    assert erase_database(migrator, 'erase_me')['runtime.observation'] == preview['runtime.observation']
+    assert all(count == 0 for count in erase_database(migrator, 'erase_me', dry_run=True).values())
+    assert totals() == before
+    assert api.report('erase_keep', 'USER_TEST_TOWER_A', 2025, 'asset', 'config/metrics.yaml', 'config/peer_rules.yaml')['metrics'] == keep_report['metrics']
+    assert UploadJobs(api).recent('erase_me') == []

@@ -9,6 +9,7 @@ from aws_cdk import (
     aws_kms as kms, aws_s3 as s3, aws_secretsmanager as sm, aws_sqs as sqs, aws_ecr as ecr,
 )
 from constructs import Construct
+from cdk_nag import NagSuppressions
 from .backend_config import BackendConfig
 from .backend_data_stack import BackendDataStack
 
@@ -36,17 +37,22 @@ class BackendRuntimeStack(Stack):
             self, "TenantBucketRef", bucket_arn=data.tenant_bucket.bucket_arn, encryption_key=key)
         queue = sqs.Queue.from_queue_attributes(
             self, "QueueRef", queue_arn=data.queue.queue_arn, queue_url=data.queue.queue_url, key_arn=key.key_arn)
+        dlq = data.dlq
+        if config.import_queue_name:
+            queue = sqs.Queue.from_queue_arn(self, 'ImportQueueRef', self.format_arn(service='sqs', resource=config.import_queue_name))
+            dlq = sqs.Queue.from_queue_arn(self, 'ImportDlqRef', self.format_arn(service='sqs', resource=config.import_dlq_name))
         public_secret = sm.Secret.from_secret_attributes(
             self, "PublicCredentialsRef", secret_complete_arn=data.credentials["public_reader"].secret_arn,
             encryption_key=key)
-        tenant_secret = sm.Secret.from_secret_attributes(
-            self, "TenantCredentialsRef", secret_complete_arn=data.credentials["tenant_app"].secret_arn,
-            encryption_key=key)
+        runtime_secrets = {name: sm.Secret.from_secret_attributes(self, name+'RuntimeCredentials',
+            secret_complete_arn=data.credentials[name].secret_arn, encryption_key=key) for name in ('api','worker')}
         environment = {
             "AWS_REGION": self.region, "SPIP_DB_HOST": data.database.db_instance_endpoint_address,
             "SPIP_PUBLIC_DATA_BUCKET": data.public_bucket.bucket_name,
             "SPIP_TENANT_DATA_BUCKET": data.tenant_bucket.bucket_name,
-            "SPIP_JOB_QUEUE_URL": data.queue.queue_url, "SPIP_JOB_DLQ_URL": data.dlq.queue_url,
+            "SPIP_IMPORT_QUEUE_URL": queue.queue_url, "SPIP_IMPORT_DLQ_URL": dlq.queue_url,
+            "SPIP_RUNTIME_POSTGRES": "1",
+            "SPIP_IMPORT_LEASE_SECONDS": "120",
             "SPIP_UPLOAD_URL_TTL_SECONDS": str(config.upload_url_ttl_seconds),
             "SPIP_ALLOWED_ORIGINS": ",".join(config.allowed_origins),
             "SPIP_JWT_ISSUER": config.jwt_issuer, "SPIP_JWT_AUDIENCE": ",".join(config.jwt_audience),
@@ -57,7 +63,6 @@ class BackendRuntimeStack(Stack):
         }
         secrets = {
             "SPIP_PUBLIC_DB_CREDENTIALS": ecs.Secret.from_secrets_manager(public_secret),
-            "SPIP_TENANT_DB_CREDENTIALS": ecs.Secret.from_secrets_manager(tenant_secret),
         }
         self.api_task = ecs.FargateTaskDefinition(self, "ApiTask", cpu=256, memory_limit_mib=512)
         self.worker_task = ecs.FargateTaskDefinition(self, "WorkerTask", cpu=config.worker_cpu, memory_limit_mib=config.worker_memory_mib)
@@ -82,7 +87,8 @@ class BackendRuntimeStack(Stack):
                 name, image=ecs.ContainerImage.from_registry(
                     image_repository.repository_uri + "@" + image_digests[name].value_as_string),
                 entry_point=["python", "/opt/spip-cloud/entrypoint.py"], command=command,
-                environment=container_environment, secrets=secrets,
+                environment=container_environment, secrets={**secrets, 'SPIP_TENANT_DB_CREDENTIALS': ecs.Secret.from_secrets_manager(runtime_secrets[name])},
+                stop_timeout=Duration.seconds(120),
                 logging=ecs.LogDrivers.aws_logs(stream_prefix=name, log_group=group),
             )
             image_repository.grant_pull(task.execution_role)
@@ -103,13 +109,15 @@ class BackendRuntimeStack(Stack):
         # ability to LIST across tenants is removed.
         self._grant_tenant_object_access(
             tenant_bucket, key,
-            api_read=["tenants/*/uploads/*", "tenants/*/jobs/*"],
+            api_read=["tenants/*/uploads/*"],
             api_write=["tenants/*/uploads/*"],
             worker_read=["tenants/*/uploads/*"],
-            worker_write=["tenants/*/jobs/*"],
+            worker_write=[],
         )
         queue.grant_send_messages(self.api_task.task_role)
         queue.grant_consume_messages(self.worker_task.task_role)
+        queue.grant_send_messages(self.worker_task.task_role)
+        dlq.grant_consume_messages(self.worker_task.task_role)
 
         self.api_service = api_service = ecs.FargateService(
             self, "ApiService", cluster=data.cluster, task_definition=self.api_task,
@@ -132,9 +140,14 @@ class BackendRuntimeStack(Stack):
             self, "InternalAlb", vpc=data.vpc, internet_facing=False, security_group=alb_sg,
             vpc_subnets=ec2.SubnetSelection(subnet_type=ec2.SubnetType.PRIVATE_ISOLATED),
         )
+        access_logs = s3.Bucket(self, 'AlbAccessLogs', encryption=s3.BucketEncryption.S3_MANAGED,
+            block_public_access=s3.BlockPublicAccess.BLOCK_ALL, enforce_ssl=True, removal_policy=RemovalPolicy.RETAIN)
+        balancer.log_access_logs(access_logs, 'alb')
+        NagSuppressions.add_resource_suppressions(access_logs, [{'id':'AwsSolutions-S1','reason':'This is the dedicated ALB access-log destination; recursive S3 server access logging is not configured.'}])
         listener = balancer.add_listener("Http", port=80, open=False)
         target_group = listener.add_targets("Api", port=8000, targets=[api_service],
-                             health_check=elb.HealthCheck(path="/health"))
+                             deregistration_delay=Duration.seconds(30),
+                             health_check=elb.HealthCheck(path="/health", interval=Duration.seconds(15), healthy_threshold_count=2))
         if config.autoscaling_enabled:
             api_capacity = api_service.auto_scale_task_count(min_capacity=1, max_capacity=config.api_max_tasks)
             api_capacity.scale_on_request_count("Requests", target_group=target_group,
@@ -144,20 +157,20 @@ class BackendRuntimeStack(Stack):
                 scale_out_cooldown=Duration.seconds(60), scale_in_cooldown=Duration.minutes(2))
             from pathlib import Path
             from aws_cdk import aws_lambda as lambda_, aws_iam as iam, aws_events as events, aws_events_targets as targets
-            sampler = lambda_.Function(self, "QueueMetricSampler", runtime=lambda_.Runtime.PYTHON_3_12,
+            sampler = lambda_.Function(self, "QueueMetricSampler", runtime=lambda_.Runtime.PYTHON_3_14,
                 handler="handler.handler", code=lambda_.Code.from_asset(str(Path(__file__).resolve().parents[2] / "runtime" / "scaling")),
                 timeout=Duration.seconds(25), memory_size=128,
-                environment={"QUEUE_URL": data.queue.queue_url})
-            sampler.add_to_role_policy(iam.PolicyStatement(actions=["sqs:GetQueueAttributes"], resources=[data.queue.queue_arn]))
+                environment={"QUEUE_URL": queue.queue_url, 'METRIC_QUEUE': 'backend-imports'})
+            sampler.add_to_role_policy(iam.PolicyStatement(actions=["sqs:GetQueueAttributes"], resources=[queue.queue_arn]))
             sampler.add_to_role_policy(iam.PolicyStatement(actions=["cloudwatch:PutMetricData"], resources=["*"],
                 conditions={"StringEquals": {"cloudwatch:namespace": "SPIP/Scaling"}}))
             events.Rule(self, "QueueMetricSchedule", schedule=events.Schedule.rate(Duration.minutes(1)),
                 targets=[targets.LambdaFunction(sampler)])
             def queue_depth(name):
                 return cloudwatch.Metric(namespace="SPIP/Scaling", metric_name=name,
-                    dimensions_map={"Queue": "backend-jobs"}, statistic="Maximum", period=Duration.minutes(1))
+                    dimensions_map={"Queue": "backend-imports"}, statistic="Maximum", period=Duration.minutes(1))
             worker_capacity = self.worker_service.auto_scale_task_count(
-                min_capacity=0, max_capacity=config.worker_max_tasks)
+                min_capacity=config.worker_min_tasks, max_capacity=config.worker_max_tasks)
             # Positive changes only: a smaller backlog must never stop busy workers.
             worker_capacity.scale_on_metric("Backlog", metric=queue_depth("Visible"),
                 scaling_steps=[scaling.ScalingInterval(upper=1, change=0), scaling.ScalingInterval(lower=1, upper=5, change=1), scaling.ScalingInterval(lower=5, change=3)],
@@ -174,7 +187,7 @@ class BackendRuntimeStack(Stack):
             drained_action = scaling.StepScalingAction(self, "WorkerDrainedAction",
                 scaling_target=worker_capacity.node.find_child("Target"),
                 adjustment_type=scaling.AdjustmentType.EXACT_CAPACITY, cooldown=Duration.minutes(5))
-            drained_action.add_adjustment(upper_bound=0, adjustment=0)
+            drained_action.add_adjustment(upper_bound=0, adjustment=config.worker_min_tasks)
             drained_alarm = cloudwatch.Alarm(self, "WorkerDrainedAlarm", metric=outstanding,
                 threshold=0, comparison_operator=cloudwatch.ComparisonOperator.LESS_THAN_OR_EQUAL_TO_THRESHOLD,
                 evaluation_periods=5, datapoints_to_alarm=5,
@@ -195,15 +208,22 @@ class BackendRuntimeStack(Stack):
             ),
         )
         self.api.add_routes(path="/health", methods=[gateway.HttpMethod.GET], integration=integration)
+        request_log = logs.LogGroup(self, 'GatewayAccessLog', encryption_key=key, retention=logs.RetentionDays.ONE_MONTH,
+            removal_policy=RemovalPolicy.RETAIN)
+        self.api.default_stage.node.default_child.access_log_settings = gateway.CfnStage.AccessLogSettingsProperty(
+            destination_arn=request_log.log_group_arn,
+            format='{"requestId":"$context.requestId","status":"$context.status","route":"$context.routeKey","integrationError":"$context.integrationErrorMessage"}')
         for method, path in [(gateway.HttpMethod.GET, "/entities"),
-                             (gateway.HttpMethod.POST, "/uploads"), (gateway.HttpMethod.POST, "/jobs"),
-                             (gateway.HttpMethod.GET, "/jobs/{job_id}"),
+                             (gateway.HttpMethod.GET, '/imports'), (gateway.HttpMethod.GET, '/imports/config'),
+                             (gateway.HttpMethod.GET, '/imports/{job_id}'), (gateway.HttpMethod.POST, '/imports/s3'),
+                             (gateway.HttpMethod.POST, "/uploads"),
                              (gateway.HttpMethod.GET, "/analysis/{entity_id}")]:
             self.api.add_routes(path=path, methods=[method], integration=integration,
                                 authorizer=authorizer, authorization_scopes=list(config.authorization_scopes))
         # Operational visibility is independent of scaling policies.
-        dashboard = cloudwatch.Dashboard(self, "OperationsDashboard", dashboard_name="spip-sandbox")
-        CfnOutput(self, "DashboardUrl", value=f"https://{self.region}.console.aws.amazon.com/cloudwatch/home?region={self.region}#dashboards/dashboard/spip-sandbox")
+        dashboard_name = f"spip-{self.stack_name}"
+        dashboard = cloudwatch.Dashboard(self, "OperationsDashboard", dashboard_name=dashboard_name)
+        CfnOutput(self, "DashboardUrl", value=f"https://{self.region}.console.aws.amazon.com/cloudwatch/home?region={self.region}#dashboards/dashboard/{dashboard_name}")
         dashboard.add_widgets(
             cloudwatch.GraphWidget(title="API requests per minute", left=[cloudwatch.Metric(namespace="AWS/ApiGateway", metric_name="Count", dimensions_map={"ApiId": self.api.api_id}, statistic="Sum", period=Duration.minutes(1))]),
             cloudwatch.GraphWidget(title="API 4xx / 5xx", left=[cloudwatch.Metric(namespace="AWS/ApiGateway", metric_name=name, dimensions_map={"ApiId": self.api.api_id}, statistic="Sum", period=Duration.minutes(1)) for name in ("4xx", "5xx")]),
@@ -214,7 +234,7 @@ class BackendRuntimeStack(Stack):
             cloudwatch.GraphWidget(title="Database connections", left=[cloudwatch.Metric(namespace="AWS/RDS", metric_name="DatabaseConnections", dimensions_map={"DBInstanceIdentifier": data.database_identifier})]),
         )
         from aws_cdk import aws_sns as sns
-        alerts = sns.Topic(self, "OperationalAlerts", display_name="SPIP operational alerts")
+        alerts = sns.Topic(self, "OperationalAlerts", display_name="SPIP operational alerts", enforce_ssl=True)
         from aws_cdk import aws_sns_subscriptions as subscriptions
         for email in config.alert_emails:
             alerts.add_subscription(subscriptions.EmailSubscription(email))
@@ -242,7 +262,7 @@ class BackendRuntimeStack(Stack):
         for alarm_id, metric, threshold in [
             ("QueueAge", queue.metric_approximate_age_of_oldest_message(), 300),
             ("ApiErrors", balancer.metric_http_code_target(elb.HttpCodeTarget.TARGET_5XX_COUNT), 5),
-            ("DeadLetters", cloudwatch.Metric(namespace="AWS/SQS", metric_name="ApproximateNumberOfMessagesVisible", dimensions_map={"QueueName": Fn.select(4, Fn.split("/", data.dlq.queue_url))}, statistic="Maximum"), 1),
+            ("DeadLetters", dlq.metric_approximate_number_of_messages_visible(statistic='Maximum'), 1),
         ]:
             alarm = cloudwatch.Alarm(self, alarm_id, metric=metric, threshold=threshold,
                 evaluation_periods=2, treat_missing_data=cloudwatch.TreatMissingData.NOT_BREACHING)
@@ -254,10 +274,21 @@ class BackendRuntimeStack(Stack):
         CfnOutput(self, "ApiServiceArn", value=self.api_service.service_arn)
         CfnOutput(self, "WorkerServiceArn", value=self.worker_service.service_arn)
         CfnOutput(self, "ClusterName", value=data.cluster.cluster_name)
+        for task in (self.api_task, self.worker_task):
+            NagSuppressions.add_resource_suppressions(task, [{'id':'AwsSolutions-ECS2','reason':'Only non-secret routing/configuration values are environment variables; database credentials use ECS secret injection.'}])
+            NagSuppressions.add_resource_suppressions(task.execution_role, [{'id':'AwsSolutions-IAM5','appliesTo':['Resource::*'],'reason':'ECR GetAuthorizationToken requires a wildcard resource; repository image pull actions are scoped.'}], apply_to_children=True)
+            NagSuppressions.add_resource_suppressions(task.task_role, [{'id':'AwsSolutions-IAM5','reason':'S3 object ARN wildcards are confined to public objects or tenants/*/uploads/*; KMS uses the single data key, no tenant bucket listing is allowed.'}], apply_to_children=True)
+        if config.autoscaling_enabled:
+            NagSuppressions.add_resource_suppressions(sampler.role, [
+                {'id':'AwsSolutions-IAM4','reason':'The sampler uses AWSLambdaBasicExecutionRole only for its execution logs; application access is separate, scoped inline policy.'},
+                {'id':'AwsSolutions-IAM5','appliesTo':['Resource::*'],'reason':'CloudWatch PutMetricData requires wildcard resource and is constrained to namespace SPIP/Scaling.'},
+            ], apply_to_children=True)
+        for route in self.api.node.find_all():
+            if isinstance(route, gateway.CfnRoute) and route.route_key == 'GET /health':
+                NagSuppressions.add_resource_suppressions(route, [{'id':'AwsSolutions-APIG4','reason':'The health route exposes only process liveness; every business route requires a JWT with the API access scope.'}])
 
     def _grant_tenant_object_access(self, tenant_bucket, key, *, api_read, api_write, worker_read, worker_write):
-        """Grant object Get/Put on the given tenant prefixes and a single
-        prefix-constrained ListBucket, restricting enumeration to application paths; tenant authorization remains application-enforced."""
+        """Grant only Get/Put on upload prefixes; never allow tenant enumeration."""
         from aws_cdk import aws_iam as iam
         bucket_arn = tenant_bucket.bucket_arn
 
@@ -272,26 +303,16 @@ class BackendRuntimeStack(Stack):
             all_prefixes = sorted(set(read_prefixes) | set(write_prefixes))
             if read_prefixes:
                 role.add_to_principal_policy(iam.PolicyStatement(
-                    actions=["s3:GetObject*"],
+                    actions=["s3:GetObject", "s3:GetObjectVersion"],
                     resources=obj_arns(read_prefixes),
                 ))
             if write_prefixes:
                 role.add_to_principal_policy(iam.PolicyStatement(
-                    actions=[
-                        "s3:PutObject", "s3:PutObjectLegalHold",
-                        "s3:PutObjectRetention", "s3:PutObjectTagging",
-                        "s3:PutObjectVersionTagging", "s3:Abort*",
-                    ],
+                    actions=["s3:PutObject"],
                     resources=obj_arns(write_prefixes),
                 ))
-            # One bucket-level List, constrained to the agreed prefixes only.
-            role.add_to_principal_policy(iam.PolicyStatement(
-                actions=["s3:ListBucket"],
-                resources=[bucket_arn],
-                conditions={"StringLike": {"s3:prefix": all_prefixes}},
-            ))
             # Reading encrypted objects requires the data key.
             if write_prefixes:
-                key.grant_encrypt_decrypt(role)
+                key.grant(role, 'kms:GenerateDataKey', 'kms:Decrypt')
             else:
                 key.grant_decrypt(role)

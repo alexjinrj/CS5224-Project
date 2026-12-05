@@ -39,3 +39,9 @@ def test_direction_and_scope_metadata(registry):
     spec = registry.spec("ENERGY_INTENSITY_EUI")
     assert spec.direction == "lower_is_better"
     assert "asset" in spec.scopes and "portfolio" in spec.scopes
+
+
+def test_every_canonical_unit_including_cleaned_green_mark_is_accepted(registry):
+    for code, spec in registry.metrics.items():
+        assert registry.convert(code, 1.0, spec.canonical_unit) == 1.0
+    assert registry.convert('GREEN_CERT_LEVEL', 4, 'ORDINAL_0_4') == 4

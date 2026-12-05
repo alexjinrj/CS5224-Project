@@ -35,7 +35,7 @@ def test_rows_are_normalised_to_the_observation_schema():
 
 
 def test_missing_standardised_value_becomes_null():
-    rows = prepare_rows(_frame(standardised_value=[None]))
+    rows = prepare_rows(_frame(standardised_value=[None], comparability_status=["INCOMPLETE_DATA"]))
     record = dict(zip(COLUMNS, rows[0]))
     assert record["standardised_value"] is None
 
@@ -82,3 +82,12 @@ def test_without_database_url_and_without_dry_run_fails(monkeypatch, tmp_path):
     _frame().to_csv(path, index=False)
     monkeypatch.delenv("SPIP_PUBLIC_DATABASE_URL", raising=False)
     assert main(["--data", str(path)]) == 2
+
+
+@pytest.mark.parametrize("overrides", [
+    {"standardised_value": [None]}, {"reporting_year": [2025.5]},
+    {"metric_code": ["UNKNOWN"]}, {"entity_id": [""]},
+])
+def test_postgres_import_uses_strict_validation_instead_of_silently_coercing(overrides):
+    with pytest.raises(ImportError_):
+        prepare_rows(_frame(**overrides))

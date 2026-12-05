@@ -1,6 +1,7 @@
 import PropertyComparison from './components/PropertyComparison'
 import CsvUpload from './components/CsvUpload'
 import EntitySelector from './components/EntitySelector'
+import { MeasurementBoundary, MetricEvidence } from './components/MeasurementBoundary'
 import {
   getDefaultReportingYear,
   getReportingYears
@@ -10,6 +11,72 @@ import './App.css'
 
 import { API_BASE_URL, classifyApiError } from './api'
 import { authenticatedFetch } from './auth'
+import { readPublishedAnalysis } from './components/analysisReader'
+
+function hasReportedValue(metric) {
+  const value = metric.standardised_value
+  return (typeof value === 'number' || (typeof value === 'string' && value.trim() !== '')) &&
+    Number.isFinite(Number(value))
+}
+
+function hasUsableValue(metric) {
+  return hasReportedValue(metric) &&
+    ['COMPARABLE', 'UNIT_CONVERTED'].includes(metric.comparability_status)
+}
+
+function MetricsTable({ metrics, caption }) {
+  return (
+    <div className="table-wrapper">
+      <table className="comparison-table">
+        <caption className="visually-hidden">{caption}</caption>
+        <thead>
+          <tr>
+            <th scope="col">ESG Metric</th>
+            <th scope="col">Value</th>
+            <th scope="col">Data Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          {metrics.map((metric) => (
+            <tr key={metric.metric_code}>
+              <th scope="row">{metric.metric_code.replaceAll('_', ' ')}</th>
+              <td>
+                {hasReportedValue(metric)
+                  ? `${Number(metric.standardised_value).toLocaleString(undefined, {
+                    maximumFractionDigits: 2,
+                  })} ${metric.canonical_unit ?? ''}`.trim()
+                  : metric.data_quality?.reported_value != null
+                    ? `${Number(metric.data_quality.reported_value).toLocaleString(undefined, { maximumFractionDigits: 2 })} ${metric.data_quality.reported_unit || ''} (not benchmarkable)`
+                    : metric.comparability_status === 'COMBINED_METERING'
+                      ? 'Combined — no separate reading'
+                      : 'Not reported'}
+              </td>
+              <td>{metric.comparability_status?.replaceAll('_', ' ') || 'Status unavailable'}<MetricEvidence metric={metric} /></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+function GapList({ metrics }) {
+  return (
+    <ul>
+      {metrics.map((metric) => (
+        <li key={metric.metric_code}>
+          <strong>{metric.metric_code.replaceAll('_', ' ')}</strong>
+          <p>
+            {metric.gap_analysis?.recommendation_signal ||
+              (metric.gap_analysis?.is_flagged === null
+                ? 'Insufficient peer sample; no performance assessment is available.'
+                : 'No gap assessment is available.')}
+          </p>
+        </li>
+      ))}
+    </ul>
+  )
+}
 
 function App() {
   // Remember which page the user selected
@@ -22,8 +89,14 @@ function App() {
   const [selectedEntity, setSelectedEntity] = useState('')
   const [selectedYear, setSelectedYear] = useState('')
   const loadEntitiesRef = useRef(null)
+  const [uploads, setUploads] = useState([])
+  const [uploadRefresh, setUploadRefresh] = useState(0)
+  const [uploadStatusError, setUploadStatusError] = useState(false)
+  const previousUploads = useRef(new Map())
+  const pendingUpload = useRef(sessionStorage.getItem('spip.pendingUpload') || '')
 
   const loadEntities = useCallback(async () => {
+    loadEntitiesRef.current?.abort()
     const controller = new AbortController()
     loadEntitiesRef.current = controller
 
@@ -54,9 +127,8 @@ function App() {
 
       if (!controller.signal.aborted) {
         setEntities(data.entities)
-        const firstEntity = data.entities[0]
-        setSelectedEntity(firstEntity?.entity_id ?? '')
-        setSelectedYear(getDefaultReportingYear(firstEntity))
+        setSelectedEntity((current) => data.entities.some((entity) => entity.entity_id === current) ? current : (data.entities[0]?.entity_id ?? ''))
+        setSelectedYear((current) => current || getDefaultReportingYear(data.entities[0]))
       }
     } catch (error) {
       if (!controller.signal.aborted) {
@@ -83,6 +155,48 @@ function App() {
 
   // Retrieve ESG analytics data from the Python Analytics API
   const [analyticsResult, setAnalyticsResult] = useState(null)
+  useEffect(() => {
+    const controller = new AbortController()
+    let timer
+    async function pollUploads() {
+      let active = false
+      try {
+        const response = await authenticatedFetch(`${API_BASE_URL}/imports`, { signal: controller.signal })
+        if (!response.ok) throw new Error('Unable to refresh upload status')
+        const { jobs = [] } = await response.json()
+        if (controller.signal.aborted) return
+        setUploads(jobs)
+        setUploadStatusError(false)
+        active = jobs.some((job) => !['SUCCEEDED', 'FAILED'].includes(job.status))
+        // Include tasks that completed between polls or in another browser tab.
+        const completed = jobs.filter((job) => job.status === 'SUCCEEDED' &&
+          (previousUploads.current.get(job.job_id) !== 'SUCCEEDED' || pendingUpload.current === job.job_id))
+        previousUploads.current = new Map(jobs.map((job) => [job.job_id, job.status]))
+        if (completed.length) {
+          await loadEntities()
+          if (controller.signal.aborted) return
+          setAnalyticsResult(null)
+          const own = completed.find((job) => job.job_id === pendingUpload.current)
+          const targets = (own?.summary?.targets || []).filter((target) => target.reporting_scope === 'asset')
+          if (targets.length) {
+            const first = targets[0].entity_id
+            const latest = Math.max(...targets.filter((t) => t.entity_id === first).map((t) => t.reporting_year))
+            setSelectedEntity(first)
+            setSelectedYear(String(latest))
+          }
+        }
+        if (jobs.some((job) => job.job_id === pendingUpload.current && ['SUCCEEDED', 'FAILED'].includes(job.status))) {
+          pendingUpload.current = ''
+          sessionStorage.removeItem('spip.pendingUpload')
+        }
+      } catch {
+        if (!controller.signal.aborted) setUploadStatusError(true)
+      }
+      if (!controller.signal.aborted) timer = setTimeout(pollUploads, active ? 1000 : 5000)
+    }
+    pollUploads()
+    return () => { controller.abort(); clearTimeout(timer) }
+  }, [loadEntities, uploadRefresh])
   const selectedEntityDetails = entities.find(
     (entity) => entity.entity_id === selectedEntity
   )
@@ -109,7 +223,7 @@ function App() {
       return undefined
     }
 
-    if (entitiesLoading || entitiesError || !entity || !reportingYears.includes(selectedYear)) {
+    if (currentPage !== 'dashboard' || entitiesLoading || entitiesError || !entity || !reportingYears.includes(selectedYear)) {
       return undefined
     }
 
@@ -118,7 +232,7 @@ function App() {
 
     async function loadAnalytics() {
       try {
-        const response = await authenticatedFetch(
+        const response = await readPublishedAnalysis(
           `${API_BASE_URL}/analysis/${encodeURIComponent(selectedEntity)}?scope=asset&reporting_year=${encodeURIComponent(selectedYear)}`,
           { signal: controller.signal }
         )
@@ -150,6 +264,7 @@ function App() {
     return () => controller.abort()
   }, [
     analyticsResult?.key,
+    currentPage,
     entities,
     entitiesError,
     entitiesLoading,
@@ -165,31 +280,24 @@ function App() {
     setSelectedYear(getDefaultReportingYear(entity))
   }
 
-  // Find the energy intensity metric in the API response
-  const energyMetric = analyticsData?.metrics?.find(
-    (metric) => metric.metric_code === 'ENERGY_INTENSITY_EUI'
+  const metrics = analyticsData?.metrics ?? []
+  const availableMetrics = metrics.filter(hasUsableValue)
+  const unavailableMetrics = metrics.filter((metric) => !hasUsableValue(metric))
+  const performanceGapMetrics = metrics.filter(
+    (metric) => metric.gap_analysis?.gap_type === 'PERFORMANCE_GAP' &&
+      metric.gap_analysis?.is_flagged === true
   )
-
-  function formatGapStatus(metric) {
-    const flag = metric?.gap_analysis?.is_flagged
-
-    if (flag === null) {
-      return 'Insufficient peer sample'
-    }
-
-    if (flag === undefined) {
-      return 'N/A'
-    }
-
-    return flag ? 'Flagged' : 'Not Flagged'
-  }
-
-  const flaggedGapMetrics = analyticsData?.metrics?.filter(
-    (metric) => metric.gap_analysis?.is_flagged === true
-  ) ?? []
-  const insufficientPeerMetrics = analyticsData?.metrics?.filter(
-    (metric) => metric.gap_analysis?.is_flagged === null
-  ) ?? []
+  const disclosureGapMetrics = metrics.filter(
+    (metric) => metric.gap_analysis?.gap_type === 'DISCLOSURE_GAP' &&
+      metric.gap_analysis?.is_flagged === true
+  )
+  const unassessedMetrics = metrics.filter(
+    (metric) => metric.gap_analysis?.is_flagged == null
+  )
+  const hasPerformanceAssessment = metrics.some(
+    (metric) => ['NONE', 'PERFORMANCE_GAP'].includes(metric.gap_analysis?.gap_type) &&
+      typeof metric.gap_analysis?.is_flagged === 'boolean'
+  )
 
   return (
     <div className="app">
@@ -224,7 +332,19 @@ function App() {
 
       {/* Main content */}
       <main className="main-content">
-
+        {uploads.some((job) => !['SUCCEEDED', 'FAILED'].includes(job.status)) && (
+          <div className="info-box" role="status">
+            <strong>Updating your data…</strong>
+            <p>You can continue browsing. Results will refresh automatically when ready.</p>
+            {uploadStatusError && <p>Unable to refresh progress. Retrying automatically.</p>}
+          </div>
+        )}
+        {uploads.filter((job) => job.status === 'FAILED').map((job) => (
+          <div className="info-box" role="alert" key={job.job_id}>
+            <strong>{job.filename}: could not process this upload.</strong>
+            <p>{job.error || 'Check the file and upload it again.'}</p>
+          </div>
+        ))}
  
         {currentPage === 'dashboard' && (
           <section>
@@ -330,175 +450,66 @@ function App() {
                   Reporting Year: {analyticsData.reporting_year}
                 </p>
 
-                <div className="metric-grid">
-                  <div className="metric-card">
-                    <p>Energy Intensity</p>
-                    <h2>
-                      {energyMetric?.standardised_value ?? 'N/A'}
-                    </h2>
-                    <span>
-                      {energyMetric?.canonical_unit ?? ''}
-                    </span>
-                  </div>
-
-                  <div className="metric-card">
-                    <p>Peer Median</p>
-                    <h2>
-                      {energyMetric?.benchmark?.peer_median ?? 'N/A'}
-                    </h2>
-                    <span>
-                      {energyMetric?.canonical_unit ?? ''}
-                    </span>
-                  </div>
-
-                  <div className="metric-card">
-                    <p>Empirical Percentile</p>
-                    <h2>
-                      {energyMetric?.benchmark?.empirical_percentile ?? 'N/A'}
-                    </h2>
-                    <span>100 = best performance</span>
-                  </div>
-
-                  <div className="metric-card">
-                    <p>Performance Gap</p>
-                    <h2>
-                      {energyMetric ? formatGapStatus(energyMetric) : 'N/A'}
-                    </h2>
-                    <span>Based on analytics threshold</span>
-                  </div>
-                </div>
-
-                {/* Peer cohort information */}
+                <MeasurementBoundary data={analyticsData} onSelectParent={(parentId) => {
+                  if (entities.some((entity) => entity.entity_id === parentId)) selectDashboardEntity(parentId)
+                }} />
                 <div className="info-box dashboard-section">
-                  <h3>Peer Benchmarking Information</h3>
-
-                  <p>
-                    <strong>Property type:</strong>{' '}
-                    {analyticsData.peer_cohort?.property_type ?? 'N/A'}
+                  <h3>ESG Metrics Overview</h3>
+                  <p className="dashboard-section-note">
+                    {availableMetrics.length} of {metrics.length} metrics have usable values.
                   </p>
 
-                  <p>
-                    <strong>Region:</strong>{' '}
-                    {analyticsData.peer_cohort?.region ?? 'N/A'}
-                  </p>
+                  {availableMetrics.length > 0 ? (
+                    <MetricsTable metrics={availableMetrics} caption="Reported ESG metrics" />
+                  ) : (
+                    <p>No usable metric values are available for this property and year.</p>
+                  )}
 
-                  <p>
-                    <strong>Peer cohort size:</strong>{' '}
-                    {analyticsData.peer_cohort?.sample_size_n ?? 'N/A'}
-                  </p>
-
-                  <p>
-                    <strong>Fallback applied:</strong>{' '}
-                    {analyticsData.peer_cohort?.fallback_applied
-                      ? 'Yes'
-                      : 'No'}
-                  </p>
-
-                  {analyticsData.peer_cohort?.fallback_applied && (
-                    <p>
-                      <strong>Fallback reason:</strong>{' '}
-                      {analyticsData.peer_cohort?.fallback_reason
-                        ?? 'Not specified'}
-                    </p>
+                  {unavailableMetrics.length > 0 && (
+                    <details className="dashboard-disclosure" key={`values-${analyticsRequestKey}`}>
+                      <summary>
+                        {unavailableMetrics.length} {unavailableMetrics.length === 1 ? 'metric' : 'metrics'} without usable data
+                      </summary>
+                      <p className="dashboard-section-note">
+                        These values are missing or unsuitable for comparison.
+                      </p>
+                      <MetricsTable metrics={unavailableMetrics} caption="Unavailable ESG metrics" />
+                    </details>
                   )}
                 </div>
 
-                {/* ESG metrics table */}
-                <div className="info-box dashboard-section">
-                  <h3>ESG Metrics Overview</h3>
-
-                  <div className="table-wrapper">
-                    <table className="comparison-table">
-                      <thead>
-                        <tr>
-                          <th>ESG Metric</th>
-                          <th>Value</th>
-                          <th>Peer Median</th>
-                          <th>Percentile (0-100)</th>
-                          <th>Status</th>
-                        </tr>
-                      </thead>
-
-                      <tbody>
-                        {analyticsData.metrics.map((metric) => (
-                          <tr key={metric.metric_code}>
-                            <td>
-                              {metric.metric_code
-                                .replaceAll('_', ' ')}
-                            </td>
-
-                            <td>
-                              {metric.standardised_value == null
-                                ? 'Not reported'
-                                : `${Number(metric.standardised_value)
-                                    .toLocaleString(undefined, {
-                                      maximumFractionDigits: 2
-                                    })} ${metric.canonical_unit}`}
-                            </td>
-
-                            <td>
-                              {metric.benchmark?.peer_median == null
-                                ? 'N/A'
-                                : Number(metric.benchmark.peer_median)
-                                    .toLocaleString(undefined, {
-                                      maximumFractionDigits: 2
-                                    })}
-                            </td>
-
-                            <td>
-                                {metric.benchmark?.empirical_percentile == null
-                                 ? 'N/A'
-                                  : Number(metric.benchmark.empirical_percentile)
-                                    .toLocaleString(undefined, {
-                                    maximumFractionDigits: 2
-                                  })}
-                            </td>
-
-                            <td>
-                              {metric.comparability_status
-                                .replaceAll('_', ' ')}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-
-                {/* Gap analysis */}
                 <div className="info-box dashboard-section">
                   <h3>ESG Gap Analysis</h3>
 
-                  {flaggedGapMetrics.length > 0 ? (
-                    <ul>
-                      {flaggedGapMetrics.map((metric) => (
-                        <li key={metric.metric_code}>
-                          <strong>
-                            {metric.metric_code.replaceAll('_', ' ')}
-                          </strong>
-                          {' — '}
-                          {metric.gap_analysis?.gap_type
-                            ?.replaceAll('_', ' ')}
-                          <p>
-                            {metric.gap_analysis?.recommendation_signal
-                              ?? 'No recommendation available'}
-                          </p>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : insufficientPeerMetrics.length > 0 ? (
-                    <ul>
-                      {insufficientPeerMetrics.map((metric) => (
-                        <li key={metric.metric_code}>
-                          <strong>
-                            {metric.metric_code.replaceAll('_', ' ')}
-                          </strong>
-                          {' — Insufficient peer sample; no benchmark or gap assessment is available.'}
-                        </li>
-                      ))}
-                    </ul>
+                  {performanceGapMetrics.length > 0 ? (
+                    <GapList metrics={performanceGapMetrics} />
                   ) : (
-                    <p>No ESG gaps flagged by the analytics engine.</p>
+                    <p>
+                      {hasPerformanceAssessment
+                        ? 'No performance gaps flagged among assessed metrics.'
+                        : 'No performance assessment is available for this selection.'}
+                    </p>
+                  )}
+
+                  {disclosureGapMetrics.length > 0 && (
+                    <details className="dashboard-disclosure" key={`gaps-${analyticsRequestKey}`}>
+                      <summary>
+                        {disclosureGapMetrics.length} disclosure {disclosureGapMetrics.length === 1 ? 'gap' : 'gaps'}
+                      </summary>
+                      <p className="dashboard-section-note">
+                        Missing or incompatible disclosures need attention before these metrics can be assessed.
+                      </p>
+                      <GapList metrics={disclosureGapMetrics} />
+                    </details>
+                  )}
+
+                  {unassessedMetrics.length > 0 && (
+                    <details className="dashboard-disclosure" key={`unassessed-${analyticsRequestKey}`}>
+                      <summary>
+                        {unassessedMetrics.length} {unassessedMetrics.length === 1 ? 'metric' : 'metrics'} without a performance assessment
+                      </summary>
+                      <GapList metrics={unassessedMetrics} />
+                    </details>
                   )}
                 </div>
               </>
@@ -510,17 +521,12 @@ function App() {
 
         {currentPage === 'upload' && (
           <CsvUpload
-            entities={entities}
-            entitiesLoading={entitiesLoading}
-            entitiesError={entitiesError}
-            selectedEntity={selectedEntity}
-            selectedYear={selectedYear}
-            onRetryLoadEntities={loadEntities}
-            onUploadSuccess={({ entityId, reportingYear, result }) => {
-              const nextKey = JSON.stringify([entityId, String(reportingYear)])
-              setSelectedEntity(entityId)
-              setSelectedYear(String(reportingYear))
-              setAnalyticsResult({ key: nextKey, data: result, error: null })
+            onImportSuccess={(job) => {
+              pendingUpload.current = job.job_id
+              sessionStorage.setItem('spip.pendingUpload', job.job_id)
+              previousUploads.current.set(job.job_id, job.status)
+              setUploads((previous) => [job, ...previous.filter((item) => item.job_id !== job.job_id)])
+              setUploadRefresh((n) => n + 1)
               setCurrentPage('dashboard')
             }}
           />

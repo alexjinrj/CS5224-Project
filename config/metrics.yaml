@@ -46,6 +46,7 @@ metrics:
     scopes: [asset]
     gap_percentile_threshold: 40
     factors:
+      ORDINAL_0_4: 1.0
       rating: 1.0
 
   WATER_INTENSITY:

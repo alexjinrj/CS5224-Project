@@ -6,11 +6,11 @@ from spip.contract import (
     analyse_to_contract,
 )
 
-THEIR_CSV = "tests/fixtures_their.csv"
-UNKNOWN_CSV = "tests/fixtures_unknown_metric.csv"
+THEIR_CSV = "tests/functional/fixtures/their.csv"
+UNKNOWN_CSV = "tests/functional/fixtures/unknown_metric.csv"
 METRICS = "config/metrics.yaml"
 RULES = "config/peer_rules.yaml"
-ENGINE_CSV = "data/synthetic_esg.csv"
+ENGINE_CSV = "tests/functional/fixtures/synthetic_esg.csv"
 
 REQUIRED_TOP = {"entity_id", "entity_name", "tenant_id", "reporting_year", "peer_cohort", "metrics"}
 REQUIRED_ITEM = {"metric_code", "standardised_value", "canonical_unit", "comparability_status"}
@@ -78,7 +78,9 @@ def test_boundary_mismatch_status(contract):
     carbon = next(m for m in contract["metrics"] if m["metric_code"] == "CARBON_INTENSITY_SCOPE2")
     assert carbon["standardised_value"] is None
     assert carbon["comparability_status"] == "BOUNDARY_MISMATCH"
-    assert carbon["gap_analysis"]["gap_type"] == "DISCLOSURE_GAP"
+    assert carbon["gap_analysis"]["gap_type"] is None
+    assert carbon["gap_analysis"]["is_flagged"] is None
+    assert carbon["data_quality"]["reason"] == "BOUNDARY_MISMATCH"
     assert carbon["benchmark"] is None
 
 

@@ -33,4 +33,6 @@ if [ "$ready" != true ]; then
   exit 1
 fi
 export PGSSLROOTCERT="$test_dir/server.crt"
+export SPIP_TEST_BACKEND_SOURCE="${SPIP_TEST_BACKEND_SOURCE:-$repo_dir/..}"
 uv run --locked --project "$repo_dir/runtime" pytest -q "$repo_dir/runtime/tests"
+uv run --locked --project "$repo_dir/.." pytest -q "$repo_dir/runtime/tests/test_runtime.py"

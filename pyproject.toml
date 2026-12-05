@@ -22,6 +22,7 @@ dependencies = [
 
 [project.scripts]
 spip = "spip.__main__:main"
+spip-worker = "spip.import_worker:main"
 spip-prepare-data = "spip.prepare_data:main"
 spip-check-api = "spip.verify_contract:main"
 
@@ -33,4 +34,4 @@ where = ["src"]
 include = ["spip*"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "cloud/tests"]
+testpaths = ["tests/functional", "cloud/tests"]

@@ -2,10 +2,12 @@
 
 Keeps the engine's no-database boundary: callers get a DataFrame in the team's
 long format (``metric_code`` / ``standardised_value`` / ``reporting_scope``).
-Two implementations, selected by environment:
+Data sources, selected by environment or explicitly by tests:
 
-* ``CsvDataSource`` — local development and examples (``SPIP_DATA``).
-* ``PostgresDataSource`` — ``SPIP_PUBLIC_DATABASE_URL`` / ``SPIP_TENANT_DATABASE_URL``.
+* ``LocalStore`` — local SQLite, seeded from ``SPIP_DATA``.
+* ``CsvDataSource`` — read-only fixtures and examples.
+* ``PostgresStore`` — ``SPIP_RUNTIME_POSTGRES=1``: unified PostgreSQL with RLS.
+* ``PostgresDataSource`` — legacy, read-only two-database adapter.
 
 A tenant always sees the public baseline plus its own private rows. Rows owned by
 another tenant are never returned, which is what makes entity reads authorisable.
@@ -21,6 +23,8 @@ from pathlib import Path
 from typing import Optional, Protocol
 
 import pandas as pd
+
+from .boundaries import BOUNDARY_COLUMNS
 
 PUBLIC_TENANT = "PUBLIC"
 
@@ -39,6 +43,8 @@ FRAME_COLUMNS = (
     "canonical_unit",
     "comparability_status",
     "source_reference",
+    "gross_floor_area_sqm",
+    *BOUNDARY_COLUMNS,
 )
 
 #: Columns selected from PostgreSQL; same names as the team CSV.
@@ -75,6 +81,12 @@ class _TtlCache:
 
     def put(self, key: tuple, frame: pd.DataFrame) -> pd.DataFrame:
         with self._lock:
+            # Revisions/CSV mtimes change over time; do not retain old frames forever.
+            expired = [k for k, entry in self._entries.items() if entry.expires_at <= time.monotonic()]
+            for old_key in expired:
+                self._entries.pop(old_key, None)
+            while len(self._entries) >= 128:
+                self._entries.pop(next(iter(self._entries)))
             self._entries[key] = _Entry(time.monotonic() + self.ttl, frame)
         return frame
 
@@ -181,16 +193,22 @@ class PostgresDataSource:
 
 
 def build_data_source(environ: dict[str, str] | None = None) -> DataSource:
-    """PostgreSQL when configured (cloud), otherwise the local CSV."""
+    """PostgreSQL when configured (cloud), otherwise persistent local SQLite."""
     env = os.environ if environ is None else environ
     public_url = env.get("SPIP_PUBLIC_DATABASE_URL")
+    if env.get('SPIP_RUNTIME_POSTGRES') == '1':
+        from .postgres_store import PostgresStore
+        if not env.get('SPIP_TENANT_DATABASE_URL'):
+            raise RuntimeError('SPIP_RUNTIME_POSTGRES requires SPIP_TENANT_DATABASE_URL')
+        return PostgresStore(env['SPIP_TENANT_DATABASE_URL'])
     if public_url:
         return PostgresDataSource(
             public_url=public_url,
             tenant_url=env.get("SPIP_TENANT_DATABASE_URL"),
             ttl_seconds=float(env.get("SPIP_CACHE_TTL_SECONDS", 30)),
         )
-    return CsvDataSource(
-        path=env.get("SPIP_DATA", "data/cleaned/public_esg_baseline.csv"),
-        ttl_seconds=float(env.get("SPIP_CACHE_TTL_SECONDS", 60)),
+    from .local_store import LocalStore
+    return LocalStore(
+        path=env.get("SPIP_LOCAL_DATABASE", "data/local/spip.sqlite3"),
+        baseline=env.get("SPIP_DATA", "data/cleaned/public_esg_baseline.csv"),
     )
