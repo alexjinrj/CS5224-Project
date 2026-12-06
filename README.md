@@ -6,7 +6,6 @@ against a public baseline (12,769 public observations in the cloud, including re
 
 > Forked from a 5-person course project (CS5224, NUS); everything after 2026-11-11 is my own work.
 > See [Project history & my role](#project-history--my-role).
-> 中文说明：[README.zh-CN.md](README.zh-CN.md)
 
 ## Architecture
 
@@ -104,7 +103,8 @@ uv run spip-worker          # separate process; polls SQS, writes data/local/spi
 cd frontend && cp .env.example .env.local && npm ci && npm run dev   # http://localhost:5173, demo login
 ```
 
-Full walkthrough (sample uploads, expected EUI 145 / 260): [README.zh-CN.md](README.zh-CN.md#本地运行).
+Then upload [`tower_a.csv`](tests/user/data/tower_a.csv) and [`tower_b.csv`](tests/user/data/tower_b.csv) on **Upload Data**;
+in **Comparison**, 2025 EUI should be **145 / 260 kWh/m²/yr**. Trial and stress steps: [tests/README.md](tests/README.md).
 
 ## Checks
 
@@ -133,10 +133,8 @@ script starts a throwaway container and never connects to RDS. Test roles and st
   Cognito groups), and the application-role model.
 
 The upstream README's ownership table lists me against `infra/`, `backend_cloud/`, `scripts/`, CI/CD
-and frontend auth, shared with one teammate for the cloud directories. The archived design notes for this phase are
-[AUTH_CONTRACT](docs/archive/AUTH_CONTRACT.md), [APPLICATION_ROLES](docs/archive/APPLICATION_ROLES.md),
-[AUTOSCALING](docs/archive/AUTOSCALING.md), [CLOUD_HANDOFF](docs/archive/CLOUD_HANDOFF.md) and
-[DEPLOYMENT_PLAN](docs/archive/DEPLOYMENT_PLAN.md).
+and frontend auth, shared with one teammate for the cloud directories. The design and hand-off notes from
+this phase remain in the upstream repository at the fork point ([`07d9d3a`](https://github.com/sctham26/CS5224-Project/tree/07d9d3a/docs)).
 
 **Independent continuation (since the fork).** Every commit in `git log 07d9d3a..HEAD` was made by me:
 

@@ -7,7 +7,7 @@
 > owns which responsibility, and how the PostgreSQL/S3 runtime differs from local SQLite. Overview in English:
 > [README](../README.md#architecture). The full original text follows in Chinese.
 
-本地启动方法见 [README](../README.zh-CN.md)。这里描述代码实现，不代表线上部署状态。
+本地启动方法见 [README](../README.md#run-locally)。这里描述代码实现，不代表线上部署状态。
 
 ## 本地数据流
 

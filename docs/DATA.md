@@ -132,5 +132,4 @@ PostgreSQL 批量导入和本地导入共用严格校验，错误行不再被跳
 清理规则以 `src/spip/prepare_data.py` 为准；是否参与比较由 `src/spip/contract.py` 与分析配置决定。
 修改指标时核对字典与运行时 YAML；浏览器只负责列映射，后端统一负责指标与单位校验。
 
-详细来源、提取位置与课程研究背景保存在 [历史数据报告](archive/data_handoff.md)，
-来源引用也保留在 `data/raw/` 的来源字段中。历史报告中的集成状态不代表当前实现。
+来源引用保留在 `data/raw/` 的来源字段及 [`source_manifest.json`](../data/raw/source_manifest.json) 中。

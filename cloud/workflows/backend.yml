@@ -2,10 +2,10 @@ name: Backend cloud configuration checks
 on:
   push:
     branches: [cloud-config, main]
-    paths: ['cloud/infra/**', 'cloud/runtime/**', 'cloud/scripts/test_backend_postgres.sh', 'cloud/scripts/*backend*.py', '.github/workflows/backend*.yml', 'docs/archive/BACKEND_CLOUD_CONTRACT.md', 'cloud/README.md']
+    paths: ['cloud/infra/**', 'cloud/runtime/**', 'cloud/scripts/test_backend_postgres.sh', 'cloud/scripts/*backend*.py', '.github/workflows/backend*.yml', 'cloud/README.md']
   pull_request:
     branches: [cloud-config, main]
-    paths: ['cloud/infra/**', 'cloud/runtime/**', 'cloud/scripts/test_backend_postgres.sh', 'cloud/scripts/*backend*.py', '.github/workflows/backend*.yml', 'docs/archive/BACKEND_CLOUD_CONTRACT.md', 'cloud/README.md']
+    paths: ['cloud/infra/**', 'cloud/runtime/**', 'cloud/scripts/test_backend_postgres.sh', 'cloud/scripts/*backend*.py', '.github/workflows/backend*.yml', 'cloud/README.md']
   workflow_dispatch:
 permissions:
   contents: read

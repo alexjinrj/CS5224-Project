@@ -21,3 +21,9 @@ cdk.out/
 # Reviewed Cognito role manifests name real people; keep them local
 /cloud/auth_roles.*.json
 !/cloud/auth_roles.example.json
+
+# Course-era and superseded documents: kept locally, not published
+/docs/archive/
+
+# Local editor/agent tooling
+/.claude/
