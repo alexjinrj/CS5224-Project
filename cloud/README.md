@@ -173,7 +173,8 @@ uv run python cloud/scripts/erase_tenant.py --tenant <租户ID> --confirm-tenant
 ```
 
 `TenantErasure` 运维任务以 `spip_tenant_migrator` 在一个事务内删除：runtime 观测 / 统计 / 任务 /
-导入记录 / revision、旧 `app.observation` / `app.ingestion_job` 副本及 membership；
+导入记录、旧 `app.observation` / `app.ingestion_job` 副本及 membership；revision 计数不删除而是加 1，
+避免同一租户 ID 复用后命中删除前的缓存；
 随后永久删除 `tenants/<租户>/` 下全部对象版本和删除标记。有 RUNNING 任务时拒绝执行；
 PUBLIC 不可删除，其他租户的数据与统计不受影响。5 分钟（预签名有效期）后再运行一次，确认结果全为 0。
 

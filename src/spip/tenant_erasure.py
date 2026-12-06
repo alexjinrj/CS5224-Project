@@ -22,7 +22,6 @@ _TENANT_ROWS = [
     ("runtime.cohort_stats", "FROM runtime.cohort_stats WHERE owner=%(tenant)s"),
     ("runtime.upload_job", "FROM runtime.upload_job WHERE tenant_id=%(tenant)s"),
     ("runtime.data_import", "FROM runtime.data_import WHERE tenant_id=%(tenant)s"),
-    ("runtime.state", "FROM runtime.state WHERE key='revision:'||%(tenant)s"),
     # Legacy copies: publish_runtime once copied private rows from app.observation.
     ("app.observation", "FROM app.observation WHERE tenant_id=%(tenant)s"),
     ("app.ingestion_job", "FROM app.ingestion_job WHERE tenant_id=%(tenant)s"),
@@ -61,6 +60,12 @@ def erase_database(url: str, tenant: str, *, dry_run: bool = False) -> dict[str,
             counts[label] = conn.execute("SELECT COUNT(*) " + source, {"tenant": tenant}).fetchone()[0]
             if not dry_run:
                 conn.execute("DELETE " + source, {"tenant": tenant})
+        # Keep the revision counter and advance it instead of deleting it. Caches are keyed by
+        # (tenant, revision); a reused tenant ID restarting at 1 would hit frames cached before
+        # the erasure. The row holds only the tenant ID and a number, no tenant data.
+        if not dry_run:
+            conn.execute("UPDATE runtime.state SET value=(value::bigint+1)::text WHERE key='revision:'||%s",
+                         (tenant,))
         subjects = [row[0] for row in conn.execute(
             "SELECT user_sub FROM app.tenant_membership WHERE tenant_id=%s", (tenant,))]
         counts["app.tenant_membership"] = len(subjects)

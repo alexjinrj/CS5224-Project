@@ -332,3 +332,26 @@ def test_pg_affected_lookups_can_use_indexes_under_rls(affected_tenant):
             # The entity (or parent) column must narrow the index lookup itself, not a post-scan Filter.
             assert all('entity_id' in line for line in conditions), plan
             assert 'COALESCE' not in plan, plan
+
+
+def test_pg_reused_tenant_id_after_erasure_never_hits_the_old_cache(runtime):
+    # Erasure used to delete revision:<tenant>; a reused ID then counted from 1 again and
+    # (tenant, version) matched a frame cached before the erasure.
+    from spip.import_pipeline import UploadJobs, process_import
+    from spip.tenant_erasure import erase_database
+    store, api, objects, url = runtime
+    class Queue:
+        def __init__(self): self.messages = []
+        def send(self, message): self.messages.append(message)
+    def run(filename, key):
+        job = upload(api, objects, 'reuse_me', filename=filename, key=key)
+        queue = Queue()
+        UploadJobs(api).dispatch(queue)
+        message = next(m for m in queue.messages if m['job_id'] == job['job_id'])
+        assert process_import(store, message, 'config/metrics.yaml', 'config/peer_rules.yaml') == 'SUCCEEDED'
+    run('tower_a', 'reuse-a')
+    assert 'USER_TEST_TOWER_A' in set(api.load('reuse_me').entity_id)  # cached for this version
+    erase_database(url('tenant_migrator'), 'reuse_me')
+    run('tower_b', 'reuse-b')
+    entities = set(api.load('reuse_me').entity_id)
+    assert 'USER_TEST_TOWER_B' in entities and 'USER_TEST_TOWER_A' not in entities
