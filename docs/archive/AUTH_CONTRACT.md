@@ -22,7 +22,7 @@ Deployed sandbox account `<AWS_ACCOUNT_ID>`, region `ap-southeast-1`:
 | --- | --- |
 | User pool | `<COGNITO_USER_POOL_ID>` |
 | `VITE_AUTH_ISSUER` | `https://cognito-idp.ap-southeast-1.amazonaws.com/<COGNITO_USER_POOL_ID>` |
-| `VITE_AUTH_CLIENT_ID` | `6apgo9j7mard1vbfvlaqekcohc` |
+| `VITE_AUTH_CLIENT_ID` | `<COGNITO_CLIENT_ID>` |
 | `VITE_AUTH_DOMAIN` | `https://spip-<AWS_ACCOUNT_ID>-ap-southeast-1.auth.ap-southeast-1.amazoncognito.com` |
 | API scope | `spip/access` |
 | Hosted callback | `<CLOUDFRONT_URL>/auth/callback` |

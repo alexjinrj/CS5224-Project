@@ -83,6 +83,9 @@ RDS db.t4g.micro 的 CPU 积分在测试期间降到 0（unlimited 模式会产�
 
 先检查 `aws sts get-caller-identity --profile sandbox`，然后执行本地检查。
 `backend.sandbox.json` 是当前部署配置，包含不可变镜像 digest，不包含凭据。
+账号 ID、前端地址、Cognito pool / client ID 不进 Git：配置中写作 `${SPIP_...}`，部署时从环境变量展开，
+缺少任一变量即报错。首次使用先 `cp cloud/.env.example cloud/.env` 并填写，每个终端执行
+`set -a; source cloud/.env; set +a`。`cdk.context.json` 与 `auth_roles.*.json`（含真实人员邮箱）只保留在本地。
 
 ```bash
 # 当前未提交源码构建；只打包显式允许的应用文件，不包含本地配置/密钥

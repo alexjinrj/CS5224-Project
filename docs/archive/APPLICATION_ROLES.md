@@ -6,10 +6,10 @@ Cognito groups were applied and read back in sandbox account `<AWS_ACCOUNT_ID>`,
 
 | Person | Account | Group |
 |---|---|---|
-| Alex | alex.jin@u.nus.edu | spip-admin |
-| Auxane | auxane.baptiste@u.nus.edu | spip-admin |
-| Michael | e1554354@u.nus.edu | spip-tester |
-| Sifan | songsifan@u.nus.edu | spip-backend |
+| Alex | `<redacted>` | spip-admin |
+| Auxane | `<redacted>` | spip-admin |
+| Michael | `<redacted>` | spip-tester |
+| Sifan | `<redacted>` | spip-backend |
 
 No IAM grants, passwords, invitations or tenant mappings were changed. Tham's existing customer assignment was not changed. These are application group labels carried by newly issued Cognito tokens; they do not grant AWS console/deployment access.
 

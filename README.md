@@ -41,6 +41,8 @@ data rules: [docs/DATA.md](docs/DATA.md) · operations: [cloud/README.md](cloud/
   Non-current versions and incomplete multipart uploads are removed after 1 day. A `TenantErasure` task
   deletes one tenant's rows in a single transaction, then every S3 object version
   ([cloud/README.md](cloud/README.md#数据保留与租户删除)).
+- **No account identifiers in Git:** the account ID, frontend origin and Cognito IDs are `${SPIP_...}`
+  placeholders in tracked config, expanded from the environment at deploy time ([cloud/.env.example](cloud/.env.example)).
 
 ## Reliability
 
@@ -109,7 +111,7 @@ Full walkthrough (sample uploads, expected EUI 145 / 260): [README.zh-CN.md](REA
 ```bash
 uv run pytest -q                                              # backend + cloud tooling: 220 passed
 uv run python tests/functional/smoke.py
-uv run --locked --project cloud/infra pytest -q cloud/infra/tests   # CDK: 49 passed
+uv run --locked --project cloud/infra pytest -q cloud/infra/tests   # CDK: 52 passed
 bash cloud/scripts/test_backend_postgres.sh                   # Docker PostgreSQL + TLS: 12 passed
 cd frontend && npm ci && npm run lint && npm test && npm run build   # frontend: 32 passed
 ```
@@ -136,7 +138,7 @@ and frontend auth, shared with one teammate for the cloud directories. The archi
 [AUTOSCALING](docs/archive/AUTOSCALING.md), [CLOUD_HANDOFF](docs/archive/CLOUD_HANDOFF.md) and
 [DEPLOYMENT_PLAN](docs/archive/DEPLOYMENT_PLAN.md).
 
-**Independent continuation (since the fork).** Every commit in `git log 07d9d3a..HEAD` is mine:
+**Independent continuation (since the fork).** Every commit in `git log 07d9d3a..HEAD` was made by me:
 
 | Commit | Work |
 |---|---|
@@ -144,3 +146,8 @@ and frontend auth, shared with one teammate for the cloud directories. The archi
 | `418912d` | New data pipeline with measurement-boundary checks; exact incremental peer statistics; standalone SQS Worker with head-of-line dispatch, delivery generations, leases and DLQ reconciliation; PostgreSQL single-database runtime with separate roles and forced RLS (migrations 005 / 006); S3 direct upload with pinned VersionId; tenant erasure and S3 lifecycle; cloud redeploy and acceptance |
 | `2c5293e` | Cloud stress test and tuning: DB connection pool, revision-keyed report cache with single-flight, gzip catalogue, batched imports, size-bound presign, ECS sizing and scaling |
 | `e726113` | Fixed a start-up race when several processes open the same local SQLite file |
+
+**Use of an AI coding agent.** In the independent continuation I used an AI coding agent (Claude Code)
+to help write code, tests and documentation. I directed the work and am responsible for the design
+and for the cloud results reported here. Recent commits record the agent's part with a
+`Co-Authored-By: Claude` trailer.

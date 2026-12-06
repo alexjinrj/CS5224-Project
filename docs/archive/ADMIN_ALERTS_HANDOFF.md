@@ -4,8 +4,8 @@
 
 ## Minimal cloud change (2026-11-10)
 
-The existing operational SNS topic now subscribes `alex.jin@u.nus.edu` and
-`auxane.baptiste@u.nus.edu`, configured by `alert_emails` in
+The existing operational SNS topic now subscribes `<admin email 1>` and
+`<admin email 2>`, configured by `alert_emails` in
 `infra/backend.sandbox.json`. Each recipient must confirm the AWS subscription
 email before delivery is enabled. This includes existing queue-age, API-error,
 and dead-letter alarms.

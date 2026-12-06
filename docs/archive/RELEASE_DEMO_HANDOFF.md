@@ -28,8 +28,8 @@ The zero-worker smoke test exposed delayed native SQS metrics after dormancy: a 
 ## Account recreation and tenant access — 2026-11-10
 
 A signed-in Alex account received HTTP 403 from `/entities`. Cognito currently
-identifies `alex.jin@u.nus.edu` as `39ca852c-3071-704e-d8ec-b0c10fe01998`;
-the previously provisioned subject was `e9caf58c-7091-7041-fd92-01ac1f99d708`.
+identifies `<admin email 1>` as `<new cognito sub>`;
+the previously provisioned subject was `<old cognito sub>`.
 The old subject resolved to `spip-team`, while the current subject had no active
 membership. Cognito group assignment does not provision database membership.
 
