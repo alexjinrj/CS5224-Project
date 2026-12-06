@@ -355,3 +355,43 @@ def test_pg_reused_tenant_id_after_erasure_never_hits_the_old_cache(runtime):
     run('tower_b', 'reuse-b')
     entities = set(api.load('reuse_me').entity_id)
     assert 'USER_TEST_TOWER_B' in entities and 'USER_TEST_TOWER_A' not in entities
+
+
+def test_pg_erasure_starts_a_revision_for_a_tenant_without_one(runtime):
+    # A tenant with rows but no revision row (e.g. data loaded before revisions existed) must
+    # still move off revision 0, or a reused ID could match a frame cached under version 0.
+    import psycopg
+    from spip.tenant_erasure import erase_database
+    store, api, objects, url = runtime
+    with psycopg.connect(url('tenant_migrator')) as conn:
+        conn.execute("DELETE FROM runtime.state WHERE key='revision:no_revision'")
+    erase_database(url('tenant_migrator'), 'no_revision')
+    erase_database(url('tenant_migrator'), 'no_revision')
+    with psycopg.connect(url('tenant_migrator')) as conn:
+        value = conn.execute("SELECT value FROM runtime.state WHERE key='revision:no_revision'").fetchone()
+    assert value == ('2',)
+
+
+def test_pg_settle_waits_for_a_locked_job_instead_of_treating_it_as_missing(runtime):
+    # settle() used to share the claim query that becomes FOR UPDATE SKIP LOCKED in PostgreSQL,
+    # so a row locked by another worker read as "no such job" and a DLQ record was kept forever.
+    import threading, time as _time
+    import psycopg
+    from spip.import_pipeline import UploadJobs
+    store, api, objects, url = runtime
+    job = upload(api, objects, 'settle_lock', key='settle')
+    class Queue:
+        def __init__(self): self.messages = []
+        def send(self, message): self.messages.append(message)
+    queue = Queue()
+    UploadJobs(api).dispatch(queue)
+    message = next(m for m in queue.messages if m['job_id'] == job['job_id'])
+    result = []
+    with psycopg.connect(url('tenant_migrator')) as holder:
+        holder.execute('SELECT 1 FROM runtime.upload_job WHERE job_id=%s FOR UPDATE', (job['job_id'],))
+        worker = threading.Thread(target=lambda: result.append(UploadJobs(store).settle(message, dead_letter=True)))
+        worker.start()
+        _time.sleep(0.5)
+        assert worker.is_alive(), result  # blocked on the lock, not answered from a skipped row
+    worker.join(10)
+    assert result == [True]

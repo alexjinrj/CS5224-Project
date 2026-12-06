@@ -64,7 +64,8 @@ def erase_database(url: str, tenant: str, *, dry_run: bool = False) -> dict[str,
         # (tenant, revision); a reused tenant ID restarting at 1 would hit frames cached before
         # the erasure. The row holds only the tenant ID and a number, no tenant data.
         if not dry_run:
-            conn.execute("UPDATE runtime.state SET value=(value::bigint+1)::text WHERE key='revision:'||%s",
+            conn.execute("INSERT INTO runtime.state(key,value) VALUES ('revision:'||%s,'1') "
+                         "ON CONFLICT (key) DO UPDATE SET value=(runtime.state.value::bigint+1)::text",
                          (tenant,))
         subjects = [row[0] for row in conn.execute(
             "SELECT user_sub FROM app.tenant_membership WHERE tenant_id=%s", (tenant,))]

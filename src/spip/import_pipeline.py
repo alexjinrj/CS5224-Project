@@ -191,8 +191,12 @@ class UploadJobs:
         validate_envelope(envelope)
         with self.store.connection(envelope['tenant_id']) as conn:
             conn.execute('BEGIN IMMEDIATE')
-            row = conn.execute('SELECT * FROM upload_job WHERE tenant_id=? AND job_id=?',
-                               (envelope['tenant_id'], envelope['job_id'])).fetchone()
+            # Wait for the row lock (PostgreSQL rewrites this prefix to FOR UPDATE). The claim
+            # query becomes SKIP LOCKED, which would make a busy row look missing here.
+            conn.execute('SELECT status,lease_token,lease_until FROM upload_job WHERE tenant_id=? AND job_id=?',
+                         (envelope['tenant_id'], envelope['job_id']))
+            row = conn.execute('SELECT * FROM upload_job WHERE job_id=? AND tenant_id=?',
+                               (envelope['job_id'], envelope['tenant_id'])).fetchone()
             if row is None:
                 return False
             if row['status'] in TERMINAL:
