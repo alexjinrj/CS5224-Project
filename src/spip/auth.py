@@ -197,11 +197,12 @@ def build_authenticator(environ: dict[str, str] | None = None) -> Authenticator:
     """
     env = os.environ if environ is None else environ
     explicit = env.get("SPIP_AUTH_ENABLED")
-    enabled = (
-        explicit.lower() == "true"
-        if explicit is not None
-        else bool(env.get("SPIP_JWT_ISSUER"))
-    )
+    if explicit is None:
+        enabled = bool(env.get("SPIP_JWT_ISSUER"))
+    elif explicit.strip().lower() in {"true", "false"}:
+        enabled = explicit.strip().lower() == "true"
+    else:  # a typo must not switch authentication off
+        raise ValueError(f"SPIP_AUTH_ENABLED must be true or false, not {explicit!r}")
     if not enabled:
         return Authenticator(
             enabled=False,

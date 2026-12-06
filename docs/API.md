@@ -120,7 +120,7 @@ result = analyse_to_contract(
 | `SPIP_LOCAL_DATABASE` | SQLite 文件；默认 `data/local/spip.sqlite3` |
 | `SPIP_DEMO_TENANT` | 本地默认 `LOCAL`；导入必须使用私有租户，不能写公共种子 |
 | `SPIP_METRICS`、`SPIP_RULES` | 默认 `config/metrics.yaml`、`config/peer_rules.yaml` |
-| `SPIP_AUTH_ENABLED` | 本地可设 `false`；存在 JWT issuer 时默认开启 |
+| `SPIP_AUTH_ENABLED` | 只接受 `true` / `false`，其他值启动失败；未设置时存在 JWT issuer 即开启 |
 | `SPIP_ALLOWED_ORIGINS` | 本地默认允许 Vite 的 5173、4173 端口 |
 | `SPIP_API_PREFIX` | 后端路径前缀，默认空；`/health` 始终不加前缀 |
 | `SPIP_PUBLIC_DATABASE_URL`、`SPIP_TENANT_DATABASE_URL` | 存在公共库 URL 时改用 PostgreSQL 数据源 |

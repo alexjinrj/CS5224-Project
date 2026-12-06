@@ -10,6 +10,7 @@ from spip.auth import (
     NoMembership,
     StaticMembershipStore,
     TokenValidator,
+    build_authenticator,
 )
 from spip.datastore import CsvDataSource
 
@@ -175,3 +176,14 @@ def test_string_and_list_audiences_are_compared_whole(monkeypatch, aud, accepted
     else:
         with pytest.raises(InvalidToken, match="audience"):
             validator.verify("t")
+
+
+@pytest.mark.parametrize("value", ["1", "yes", "ture", "on", ""])
+def test_auth_enabled_rejects_anything_but_true_or_false(value):
+    # A typo such as "ture" used to disable authentication silently.
+    with pytest.raises(ValueError, match="SPIP_AUTH_ENABLED"):
+        build_authenticator({"SPIP_AUTH_ENABLED": value, "SPIP_JWT_ISSUER": "https://example.invalid/pool"})
+
+
+def test_auth_enabled_accepts_false_in_any_case():
+    assert build_authenticator({"SPIP_AUTH_ENABLED": " FALSE "}).enabled is False
