@@ -115,14 +115,14 @@ in **Comparison**, 2025 EUI should be **145 / 260 kWh/m²/yr**. Trial and stress
 ## Checks
 
 ```bash
-uv run pytest -q                                              # backend + cloud tooling: 206 passed
+uv run pytest -q                                              # backend + cloud tooling: 207 passed
 uv run python tests/functional/smoke.py
 uv run --locked --project cloud/infra pytest -q cloud/infra/tests   # CDK: 44 passed
-bash cloud/scripts/test_backend_postgres.sh                   # Docker PostgreSQL + TLS: 14 passed
+bash cloud/scripts/test_backend_postgres.sh                   # Docker PostgreSQL + TLS: 15 passed
 cd frontend && npm ci && npm run lint && npm test && npm run build   # frontend: 37 passed
 ```
 
-Counts are from a full run on 2026-12-06. None of these checks need AWS credentials. The PostgreSQL
+Counts are from a full run on 2026-12-06; CI (`.github/workflows/checks.yml`) runs all five on every push. None of these checks need AWS credentials. The PostgreSQL
 script starts a throwaway container and never connects to RDS. Test roles and stress commands:
 [tests/README.md](tests/README.md).
 

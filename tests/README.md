@@ -104,7 +104,7 @@ uv run python tests/user/stress.py generate --rows 338800 --output tests/user/da
 
 ### 最近一次执行（2026-12-05）
 
-2026-12-06 离线复验：后端 **206 项**、前端 **37 项**、CDK **44 项**测试通过，前端 lint / build 与离线 smoke 通过；本地 PostgreSQL 集成测试 **14 项**通过（含受影响统计组查找的结果一致与索引计划检查）。
+2026-12-06 离线复验：后端 **207 项**、前端 **37 项**、CDK **44 项**测试通过，前端 lint / build 与离线 smoke 通过；本地 PostgreSQL 集成测试 **15 项**通过（含受影响统计组查找的结果一致与索引计划检查、删除租户后复用 ID）。
 真实本地 TLS PostgreSQL 验证迁移、RLS/角色、上传与全量参考统计一致、并发领取/版本 fencing，
 以及长事务期间新上传、其他租户和恢复扫描不被阻塞。这些集成检查使用 Docker，不连接 RDS。
 

@@ -146,4 +146,4 @@ migrations/      定义应用数据库结构的 SQL
 容器中的 `cloud/runtime/operations.py` 执行 `migrations/*.sql`。
 前者负责启动与检查，后者负责连接数据库执行；这些迁移定义 PostgreSQL 表结构；本地 SQLite 的建表集中在 `local_store.py`。
 
-当前 `.github/workflows/checks.yml` 只运行测试、静态检查和构建；部署在本机用 `cloud/scripts/deploy_cloud.py` 执行。
+当前 `.github/workflows/checks.yml` 运行后端、CDK、Docker PostgreSQL 集成和前端检查，不部署；部署在本机用 `cloud/scripts/deploy_cloud.py` 执行。

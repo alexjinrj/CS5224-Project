@@ -20,6 +20,39 @@ jobs:
           cache-dependency-glob: uv.lock
       - run: uv sync --locked
       - run: uv run --locked pytest -q
+      - run: uv run --locked python tests/functional/smoke.py
+
+  infra:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e
+        with:
+          version: '0.13.1'
+          python-version: '3.12'
+          enable-cache: true
+          cache-dependency-glob: cloud/infra/uv.lock
+      # CDK synthesis, cdk-nag rules and IAM/routing assertions; no AWS credentials needed.
+      - run: uv run --locked --project cloud/infra pytest -q cloud/infra/tests
+
+  postgres:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e
+        with:
+          version: '0.13.1'
+          python-version: '3.12'
+          enable-cache: true
+          cache-dependency-glob: |
+            uv.lock
+            cloud/runtime/uv.lock
+      # Disposable TLS PostgreSQL in Docker: migrations, roles, forced RLS, leases and statistics.
+      - run: bash cloud/scripts/test_backend_postgres.sh
 
   frontend:
     runs-on: ubuntu-latest
