@@ -75,7 +75,7 @@ def test_matching_image_is_idempotent(clients):
 
 def test_github_role_has_no_infrastructure_or_secret_write_permissions():
     app = cdk.App()
-    env = cdk.Environment(account="825990809862", region="ap-southeast-1")
+    env = cdk.Environment(account="123456789012", region="ap-southeast-1")
     config = BackendConfig.from_dict(json.loads((ROOT / "cloud/infra/tests/fixtures/backend-runtime.json").read_text()))
     data = BackendDataStack(app, "BackendDataStack", config=config, env=env)
     runtime = BackendRuntimeStack(app, "BackendRuntimeStack", data=data, config=config, env=env)

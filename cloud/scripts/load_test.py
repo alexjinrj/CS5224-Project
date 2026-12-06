@@ -87,7 +87,8 @@ def upload_file(base, token, a, row):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('mode', choices=['api', 'upload'])
-    p.add_argument('--base-url', default='https://d10rc41o4pb0h.cloudfront.net/api')
+    p.add_argument('--base-url', default=os.environ.get('SPIP_API_BASE_URL'), required=not os.environ.get('SPIP_API_BASE_URL'),
+                   help='API base, e.g. https://<distribution>.cloudfront.net/api (default: $SPIP_API_BASE_URL)')
     p.add_argument('--requests', type=int, default=20)
     p.add_argument('--concurrency', type=int, default=4)
     p.add_argument('--path', default='/entities?scope=asset')

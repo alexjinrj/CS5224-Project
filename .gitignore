@@ -17,3 +17,7 @@ cdk.out/
 
 /data/local/
 /tests/user/output/
+
+# Reviewed Cognito role manifests name real people; keep them local
+/cloud/auth_roles.*.json
+!/cloud/auth_roles.example.json

@@ -9,7 +9,7 @@ from infra.infra_stack import InfraStack
 def template(context=None):
     app = cdk.App(context=context or {})
     stack = InfraStack(app, "TestFrontend", env=cdk.Environment(
-        account="825990809862", region="ap-southeast-1"))
+        account="123456789012", region="ap-southeast-1"))
     return Template.from_stack(stack)
 
 
@@ -60,7 +60,7 @@ def test_oidc_restricts_subjects_and_release_permissions():
 
 
 def test_existing_oidc_provider_is_referenced_without_recreating():
-    t = template({"github_oidc_provider_arn": "arn:aws:iam::825990809862:oidc-provider/token.actions.githubusercontent.com"})
+    t = template({"github_oidc_provider_arn": "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"})
     t.resource_count_is("AWS::IAM::OIDCProvider", 0)
 
 

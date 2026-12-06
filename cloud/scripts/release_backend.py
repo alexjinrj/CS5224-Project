@@ -1,7 +1,9 @@
 """Invoke the fixed image-only broker and verify CloudFormation/ECS completion."""
 import argparse
+import os
 import json
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -34,10 +36,11 @@ def main():
     parser.add_argument("metadata", type=Path)
     parser.add_argument("--release-id", required=True)
     args = parser.parse_args()
-    if aws("sts", "get-caller-identity")["Account"] != "825990809862":
+    account = os.environ.get("SPIP_AWS_ACCOUNT_ID") or sys.exit("Set SPIP_AWS_ACCOUNT_ID (see cloud/.env.example)")
+    if aws("sts", "get-caller-identity")["Account"] != account:
         raise SystemExit("Unexpected AWS account")
     metadata = json.loads(args.metadata.read_text())
-    repository = "825990809862.dkr.ecr.ap-southeast-1.amazonaws.com/spip-backend@"
+    repository = f"{account}.dkr.ecr.ap-southeast-1.amazonaws.com/spip-backend@"
     if not metadata["image"].startswith(repository):
         raise ValueError("Unexpected image repository")
     digest = metadata["image"][len(repository):]

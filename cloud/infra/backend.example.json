@@ -6,7 +6,7 @@
   "upload_url_ttl_seconds": 300,
   "upload_retention_days": 30,
   "allowed_origins": [
-    "https://d10rc41o4pb0h.cloudfront.net"
+    "${SPIP_FRONTEND_ORIGIN}"
   ],
   "persist_uploads": false,
   "autoscaling_enabled": false,

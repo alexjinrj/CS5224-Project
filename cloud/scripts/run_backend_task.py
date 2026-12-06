@@ -1,7 +1,9 @@
 """Run one explicit operator task inside the backend VPC and verify exit status."""
 import argparse
+import os
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 
@@ -20,7 +22,7 @@ def main():
     command = json.loads(args.command)
     if not isinstance(command, list) or not command or not all(isinstance(v, str) for v in command):
         raise ValueError("Command must be a nonempty JSON string array")
-    if aws("sts", "get-caller-identity", "--region", args.region)["Account"] != "825990809862":
+    if aws("sts", "get-caller-identity", "--region", args.region)["Account"] != (os.environ.get("SPIP_AWS_ACCOUNT_ID") or sys.exit("Set SPIP_AWS_ACCOUNT_ID (see cloud/.env.example)")):
         raise SystemExit("Unexpected AWS account")
     data = json.loads(args.outputs.read_text())["BackendDataStack"]
     request = {

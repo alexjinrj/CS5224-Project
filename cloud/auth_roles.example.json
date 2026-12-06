@@ -1,0 +1,7 @@
+{
+  "region": "ap-southeast-1",
+  "assignments": [
+    {"email": "admin@example.com", "subject": "<cognito sub>", "group": "spip-admin"},
+    {"email": "tester@example.com", "subject": "<cognito sub>", "group": "spip-tester"}
+  ]
+}

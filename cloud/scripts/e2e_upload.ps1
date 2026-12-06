@@ -8,11 +8,12 @@ param(
     [string]$File = "data/cleaned/public_esg_baseline.csv",
     [string]$EntityId = "SG_228218_LATEST_6",
     [int]$Year = 2024,
-    [string]$Base = "https://d10rc41o4pb0h.cloudfront.net/api",
+    [string]$Base = $env:SPIP_API_BASE_URL,
     [int]$PollSeconds = 20
 )
 
 $ErrorActionPreference = "Stop"
+if (-not $Base) { throw "Pass -Base https://<distribution>.cloudfront.net/api or set SPIP_API_BASE_URL (see cloud/.env.example)" }
 
 # A JWT has no whitespace; anything else (pasted prompt, headers, newlines) makes
 # CloudFront answer 400 before the gateway ever sees it.

@@ -10,17 +10,17 @@
     "spip.import_worker"
   ],
   "allowed_origins": [
-    "https://d10rc41o4pb0h.cloudfront.net"
+    "${SPIP_FRONTEND_ORIGIN}"
   ],
-  "jwt_issuer": "https://cognito-idp.ap-southeast-1.amazonaws.com/ap-southeast-1_frOvkBoAN",
+  "jwt_issuer": "https://cognito-idp.ap-southeast-1.amazonaws.com/${SPIP_COGNITO_USER_POOL_ID}",
   "jwt_audience": [
-    "6apgo9j7mard1vbfvlaqekcohc"
+    "${SPIP_COGNITO_CLIENT_ID}"
   ],
   "authorization_scopes": [
     "spip/access"
   ],
-  "api_image": "825990809862.dkr.ecr.ap-southeast-1.amazonaws.com/spip-backend@sha256:4647d4348d58f8efecda1041af79701566621349b05dbd9fd1997ba641fac3aa",
-  "worker_image": "825990809862.dkr.ecr.ap-southeast-1.amazonaws.com/spip-backend@sha256:4647d4348d58f8efecda1041af79701566621349b05dbd9fd1997ba641fac3aa",
+  "api_image": "${SPIP_AWS_ACCOUNT_ID}.dkr.ecr.ap-southeast-1.amazonaws.com/spip-backend@sha256:4647d4348d58f8efecda1041af79701566621349b05dbd9fd1997ba641fac3aa",
+  "worker_image": "${SPIP_AWS_ACCOUNT_ID}.dkr.ecr.ap-southeast-1.amazonaws.com/spip-backend@sha256:4647d4348d58f8efecda1041af79701566621349b05dbd9fd1997ba641fac3aa",
   "job_lease_seconds": 840,
   "persist_uploads": true,
   "autoscaling_enabled": true,

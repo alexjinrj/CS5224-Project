@@ -1,7 +1,9 @@
 """Run the reviewed one-off database setup task and require a zero container exit."""
 import argparse
+import os
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 
@@ -16,7 +18,7 @@ def main():
     args = parser.parse_args()
     outputs = json.loads(args.outputs.read_text())["BackendDataStack"]
     identity = aws("sts", "get-caller-identity", "--region", args.region)
-    if identity["Account"] != "825990809862":
+    if identity["Account"] != (os.environ.get("SPIP_AWS_ACCOUNT_ID") or sys.exit("Set SPIP_AWS_ACCOUNT_ID (see cloud/.env.example)")):
         raise SystemExit("Unexpected AWS account; database bootstrap not started")
     request = {
         "cluster": outputs["ClusterName"], "taskDefinition": outputs["BootstrapTaskDefinitionArn"],

@@ -36,7 +36,7 @@ def main():
     def outputs(name):
         return {v["OutputKey"]: v["OutputValue"] for v in
                 aws("cloudformation", "describe-stacks", "--stack-name", name)["Stacks"][0]["Outputs"]}
-    if aws("sts", "get-caller-identity")["Account"] != "825990809862":
+    if aws("sts", "get-caller-identity")["Account"] != (os.environ.get("SPIP_AWS_ACCOUNT_ID") or sys.exit("Set SPIP_AWS_ACCOUNT_ID (see cloud/.env.example)")):
         raise SystemExit("Unexpected AWS account")
     pool = outputs("AuthStack")["UserPoolId"]
     users = aws("cognito-idp", "list-users", "--user-pool-id", pool,

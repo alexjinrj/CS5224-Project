@@ -12,14 +12,14 @@ def stacks(runtime=False, persist_uploads=False, autoscaling_enabled=False, **re
     config = BackendConfig(
         persist_uploads=persist_uploads, autoscaling_enabled=autoscaling_enabled, **resources,
         allowed_origins=("https://example.cloudfront.net",),
-        api_image="825990809862.dkr.ecr.ap-southeast-1.amazonaws.com/api@sha256:" + "a" * 64,
-        worker_image="825990809862.dkr.ecr.ap-southeast-1.amazonaws.com/worker@sha256:" + "b" * 64,
+        api_image="123456789012.dkr.ecr.ap-southeast-1.amazonaws.com/api@sha256:" + "a" * 64,
+        worker_image="123456789012.dkr.ecr.ap-southeast-1.amazonaws.com/worker@sha256:" + "b" * 64,
         import_queue_name="spip-sandbox-cloud-imports", import_dlq_name="spip-sandbox-cloud-imports-dlq",
         worker_command=("python", "-m", "spip.import_worker"), jwt_issuer="https://issuer.example",
         jwt_audience=("test-client",), authorization_scopes=("spip/access",),
     )
     app = cdk.App()
-    env = cdk.Environment(account="825990809862", region="ap-southeast-1")
+    env = cdk.Environment(account="123456789012", region="ap-southeast-1")
     data = BackendDataStack(app, "BackendDataStack", config=config, env=env)
     worker = BackendRuntimeStack(app, "BackendRuntimeStack", data=data, config=config, env=env) if runtime else None
     # Synth both stacks together to detect cross-stack dependency cycles.
@@ -246,10 +246,10 @@ def test_task_roles_cannot_list_across_tenants():
 
 def test_sampler_monitoring_and_admin_subscriptions():
     _, runtime = stacks(runtime=True, autoscaling_enabled=True,
-                        alert_emails=("alex.jin@u.nus.edu", "auxane.baptiste@u.nus.edu"))
+                        alert_emails=("admin1@example.com", "admin2@example.com"))
     subscriptions = items(runtime, "AWS::SNS::Subscription")
     assert {s["Properties"]["Endpoint"] for s in subscriptions} == {
-        "alex.jin@u.nus.edu", "auxane.baptiste@u.nus.edu"}
+        "admin1@example.com", "admin2@example.com"}
     assert all(s["Properties"]["Protocol"] == "email" for s in subscriptions)
     alarms = runtime.find_resources("AWS::CloudWatch::Alarm")
     monitored = [v["Properties"] for k, v in alarms.items() if k.startswith("QueueSampler")]

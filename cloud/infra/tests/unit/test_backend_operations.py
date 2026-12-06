@@ -9,7 +9,7 @@ from infra.backend_operations_stack import BackendOperationsStack
 
 def test_operator_tasks_keep_import_and_migration_credentials_separate_and_decryptable():
     app = cdk.App()
-    env = cdk.Environment(account="825990809862", region="ap-southeast-1")
+    env = cdk.Environment(account="123456789012", region="ap-southeast-1")
     config = BackendConfig.from_dict(json.loads((Path(__file__).parents[1] / "fixtures/backend-runtime.json").read_text()))
     data = BackendDataStack(app, "BackendDataStack", config=config, env=env)
     ops = BackendOperationsStack(app, "BackendOperationsStack", data=data, config=config, env=env)

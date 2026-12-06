@@ -21,13 +21,13 @@ class DeploymentTests(unittest.TestCase):
     def test_wrong_account_stops_before_writes(self, aws):
         aws.return_value = "111111111111"
         with self.assertRaisesRegex(ValueError, "account mismatch"):
-            deploy.deploy(self.dist, "test-bucket", "EXAMPLE123", "825990809862", "a" * 40)
+            deploy.deploy(self.dist, "test-bucket", "EXAMPLE123", "123456789012", "a" * 40)
         self.assertEqual(aws.call_count, 1)
 
     @patch.object(deploy, "aws")
     def test_assets_before_html_and_invalidation_waited(self, aws):
-        aws.side_effect = ["825990809862", "", "", "", "", "I123", ""]
-        deploy.deploy(self.dist, "test-bucket", "EXAMPLE123", "825990809862", "a" * 40)
+        aws.side_effect = ["123456789012", "", "", "", "", "I123", ""]
+        deploy.deploy(self.dist, "test-bucket", "EXAMPLE123", "123456789012", "a" * 40)
         calls = [c.args for c in aws.call_args_list]
         self.assertTrue(calls[1][3].endswith("/assets"))
         self.assertTrue(calls[3][3].endswith("/index.html"))
@@ -37,14 +37,14 @@ class DeploymentTests(unittest.TestCase):
 
     @patch.object(deploy, "aws")
     def test_failed_asset_upload_never_switches_html(self, aws):
-        aws.side_effect = ["825990809862", RuntimeError("upload failed")]
+        aws.side_effect = ["123456789012", RuntimeError("upload failed")]
         with self.assertRaises(RuntimeError):
-            deploy.deploy(self.dist, "test-bucket", "EXAMPLE123", "825990809862", "a" * 40)
+            deploy.deploy(self.dist, "test-bucket", "EXAMPLE123", "123456789012", "a" * 40)
         self.assertEqual(aws.call_count, 2)
 
     @patch.object(deploy, "aws")
     def test_missing_build_stops_before_aws(self, aws):
         (self.dist / "index.html").unlink()
         with self.assertRaisesRegex(ValueError, "Vite build"):
-            deploy.deploy(self.dist, "test-bucket", "EXAMPLE123", "825990809862", "a" * 40)
+            deploy.deploy(self.dist, "test-bucket", "EXAMPLE123", "123456789012", "a" * 40)
         aws.assert_not_called()

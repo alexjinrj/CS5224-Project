@@ -4,8 +4,8 @@
   "allowed_origins": [
     "https://example.cloudfront.net"
   ],
-  "api_image": "825990809862.dkr.ecr.ap-southeast-1.amazonaws.com/test-api@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-  "worker_image": "825990809862.dkr.ecr.ap-southeast-1.amazonaws.com/test-worker@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "api_image": "123456789012.dkr.ecr.ap-southeast-1.amazonaws.com/test-api@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "worker_image": "123456789012.dkr.ecr.ap-southeast-1.amazonaws.com/test-worker@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
   "worker_command": [
     "python",
     "-m",

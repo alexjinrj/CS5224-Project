@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-import json
 from dataclasses import replace
 import os
-from pathlib import Path
+import sys
 import aws_cdk as cdk
 from infra.api_edge import attach_api
 from infra.infra_stack import InfraStack
-from infra.backend_config import BackendConfig
+from infra.backend_config import load_config_file
 from infra.backend_data_stack import BackendDataStack
 from infra.backend_runtime_stack import BackendRuntimeStack
 from infra.auth_stack import AuthStack
@@ -29,13 +28,14 @@ frontend = InfraStack(app, "InfraStack", env=env)
 identity = None
 if enabled(app.node.try_get_context("enable_auth")):
     identity = AuthStack(app, "AuthStack", env=env, termination_protection=True,
-        frontend_origin=app.node.try_get_context("auth_frontend_origin") or "https://d10rc41o4pb0h.cloudfront.net",
+        frontend_origin=app.node.try_get_context("auth_frontend_origin") or os.environ.get("SPIP_FRONTEND_ORIGIN")
+            or sys.exit("Set SPIP_FRONTEND_ORIGIN or -c auth_frontend_origin=<https origin> (see cloud/.env.example)"),
         local_origin=app.node.try_get_context("auth_local_origin"))
 if enabled(app.node.try_get_context("enable_backend")):
     path = app.node.try_get_context("backend_config")
     if not path:
         raise ValueError("Provide -c backend_config=<reviewed JSON file>")
-    config = BackendConfig.from_dict(json.loads(Path(path).read_text()))
+    config = load_config_file(path)
     data = BackendDataStack(app, "BackendDataStack", config=config, env=env, termination_protection=True)
     if enabled(app.node.try_get_context("enable_backend_operations")):
         BackendOperationsStack(app, "BackendOperationsStack", data=data, config=config, env=env)

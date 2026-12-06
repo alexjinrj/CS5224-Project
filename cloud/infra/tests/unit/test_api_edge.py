@@ -8,7 +8,7 @@ from infra.api_edge import attach_api
 
 def test_api_behavior_preserves_auth_query_and_body_without_spa_or_cache():
     app = cdk.App()
-    stack = InfraStack(app, "Web", env=cdk.Environment(account="825990809862", region="ap-southeast-1"))
+    stack = InfraStack(app, "Web", env=cdk.Environment(account="123456789012", region="ap-southeast-1"))
     attach_api(stack, "https://example.execute-api.ap-southeast-1.amazonaws.com")
     template = Template.from_stack(stack)
     distribution = next(iter(template.find_resources("AWS::CloudFront::Distribution").values()))["Properties"]["DistributionConfig"]

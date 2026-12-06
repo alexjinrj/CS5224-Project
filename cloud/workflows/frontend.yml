@@ -55,7 +55,7 @@ jobs:
       - run: npx cdk synth --strict --quiet
         working-directory: cloud/infra
         env:
-          CDK_DEFAULT_ACCOUNT: '825990809862'
+          CDK_DEFAULT_ACCOUNT: '${{ vars.AWS_ACCOUNT_ID }}'
           CDK_DEFAULT_REGION: ap-southeast-1
           AWS_REGION: ap-southeast-1
           AWS_DEFAULT_REGION: ap-southeast-1
@@ -63,7 +63,8 @@ jobs:
         run: npx cdk synth AuthStack --strict --quiet --no-lookups -c enable_auth=true
         working-directory: cloud/infra
         env:
-          CDK_DEFAULT_ACCOUNT: '825990809862'
+          SPIP_FRONTEND_ORIGIN: ${{ vars.SPIP_FRONTEND_ORIGIN }}
+          CDK_DEFAULT_ACCOUNT: '${{ vars.AWS_ACCOUNT_ID }}'
           AWS_REGION: ap-southeast-1
           AWS_DEFAULT_REGION: ap-southeast-1
 
@@ -146,7 +147,7 @@ jobs:
     env:
       FRONTEND_SOURCE_SHA: ${{ needs.frontend-build.outputs.source_sha }}
       AWS_REGION: ap-southeast-1
-      AWS_ACCOUNT_ID: '825990809862'
+      AWS_ACCOUNT_ID: '${{ vars.AWS_ACCOUNT_ID }}'
       FRONTEND_BUCKET_NAME: ${{ vars.FRONTEND_BUCKET_NAME }}
       CLOUDFRONT_DISTRIBUTION_ID: ${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}
       FRONTEND_URL: ${{ vars.FRONTEND_URL }}
@@ -172,7 +173,7 @@ jobs:
         with:
           role-to-assume: ${{ env.DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
-          allowed-account-ids: '825990809862'
+          allowed-account-ids: '${{ vars.AWS_ACCOUNT_ID }}'
           role-session-name: frontend-${{ github.run_id }}
           role-duration-seconds: 1800
       - name: Publish assets, HTML, and release metadata

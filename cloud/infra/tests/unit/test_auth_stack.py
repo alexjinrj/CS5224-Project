@@ -7,7 +7,7 @@ from infra.auth_stack import AuthStack, validate_origin
 def test_browser_login_is_invite_only_code_flow_without_client_secret():
     app = cdk.App()
     stack = AuthStack(app, "AuthStack",
-        env=cdk.Environment(account="825990809862", region="ap-southeast-1"),
+        env=cdk.Environment(account="123456789012", region="ap-southeast-1"),
         frontend_origin="https://example.cloudfront.net", local_origin="http://localhost:5173")
     t = Template.from_stack(stack)
     t.has_resource_properties("AWS::Cognito::UserPool", {

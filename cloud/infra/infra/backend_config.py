@@ -1,7 +1,38 @@
 """Explicit opt-in backend configuration; never start placeholder images."""
 from dataclasses import dataclass
+import json
+import os
 import re
 from urllib.parse import urlsplit
+
+_PLACEHOLDER = re.compile(r"\$\{([A-Z][A-Z0-9_]*)\}")
+
+
+def expand_environment(value, environ=None):
+    """Replace ${NAME} in every JSON string with the environment value.
+
+    Account-specific identifiers (account ID, Cognito IDs, frontend origin) live
+    in the environment, not in tracked files. A missing variable is an error, so a
+    deployment never silently uses an empty value.
+    """
+    environ = os.environ if environ is None else environ
+    if isinstance(value, dict):
+        return {key: expand_environment(item, environ) for key, item in value.items()}
+    if isinstance(value, list):
+        return [expand_environment(item, environ) for item in value]
+    if not isinstance(value, str):
+        return value
+    def substitute(match):
+        name = match.group(1)
+        if not environ.get(name):
+            raise ValueError(f"Set environment variable {name} (see cloud/.env.example)")
+        return environ[name]
+    return _PLACEHOLDER.sub(substitute, value)
+
+
+def load_config_file(path, environ=None):
+    with open(path, encoding="utf-8") as handle:
+        return BackendConfig.from_dict(expand_environment(json.load(handle), environ))
 
 
 @dataclass(frozen=True)

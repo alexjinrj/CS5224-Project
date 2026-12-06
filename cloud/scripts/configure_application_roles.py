@@ -1,8 +1,10 @@
 """Assign reviewed Cognito role groups; never create IAM roles or change tenants."""
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
+import sys
 
 GROUPS = {"spip-admin", "spip-backend", "spip-tester", "spip-customer"}
 
@@ -20,13 +22,16 @@ def main():
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
     config = json.loads(args.manifest.read_text())
+    # Account and pool come from the environment (cloud/.env), not the manifest.
+    account = os.environ.get("SPIP_AWS_ACCOUNT_ID") or sys.exit("Set SPIP_AWS_ACCOUNT_ID (see cloud/.env.example)")
+    pool_id = os.environ.get("SPIP_COGNITO_USER_POOL_ID") or sys.exit("Set SPIP_COGNITO_USER_POOL_ID (see cloud/.env.example)")
     def aws(service, *command):
         result = subprocess.check_output(["aws", service, *command, "--profile", args.profile,
             "--region", config["region"], "--output", "json"], text=True)
         return json.loads(result) if result.strip() else {}
-    if aws("sts", "get-caller-identity")["Account"] != config["account"]:
+    if aws("sts", "get-caller-identity")["Account"] != account:
         raise ValueError("Unexpected AWS account")
-    pool = ["--user-pool-id", config["user_pool_id"]]
+    pool = ["--user-pool-id", pool_id]
     reviewed = []
     # Validate every identity before the first mutation.
     for assignment in config["assignments"]:
