@@ -157,7 +157,10 @@ def analyse_frame(
     # latest period; within one period load_records already merges to one row.
     target = max(targets, key=lambda r: r.reporting_period)
 
-    names = sorted(set(registry.metrics) | set(target.metrics) | set(target.dropped))
+    # Only metrics defined for this scope: upload validation rejects the others,
+    # so reporting them as disclosure gaps would flag gaps users cannot resolve.
+    names = sorted(m for m in set(registry.metrics) | set(target.metrics) | set(target.dropped)
+                   if registry.spec(m).supports(target.scope))
     metric_entries = [
         (metric_evaluator(target, registry.spec(m)) if metric_evaluator
          else _analyse_metric(target, records, registry.spec(m), selector)) for m in names

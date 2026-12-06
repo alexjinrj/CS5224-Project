@@ -157,3 +157,16 @@ def test_undisclosed_metric_is_disclosure_gap():
     missing = [m for m in result["metrics"] if m["reason"] == "not_disclosed"]
     assert missing and all(m["gap_type"] == "disclosure_gap" for m in missing)
     assert all(m["comparability_status"] == "missing" for m in missing)
+
+
+@pytest.mark.parametrize("entity_id, scope, excluded", [
+    ("A007", ReportingScope.ASSET, "ENERGY_INTENSITY_REPORTED_TOTAL"),  # portfolio-only
+    ("P001", ReportingScope.PORTFOLIO, "GREEN_CERT_LEVEL"),            # asset-only
+])
+def test_metrics_outside_the_report_scope_are_not_evaluated(entity_id, scope, excluded):
+    # Upload validation rejects these metric/scope pairs, so a gap could never be resolved.
+    result = run_gap_analysis(data_path=DATA, metrics_path=METRICS, peer_rules_path=RULES,
+                              entity_id=entity_id, scope=scope)
+    assert excluded not in {m["metric"] for m in result["metrics"]}
+    assert excluded not in result["summary"]["disclosure_gaps"]
+    assert "SCOPE_1_EMISSIONS" in result["summary"]["disclosure_gaps"]  # in-scope gaps still reported
