@@ -27,3 +27,4 @@ cdk.out/
 
 # Local editor/agent tooling
 /.claude/
+/tests/user/data/stress_*.csv

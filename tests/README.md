@@ -79,6 +79,10 @@ uv run python tests/user/stress.py api --base-url http://127.0.0.1:8010 --reques
 # 单文件压力：先从 1,000 条开始，再提高至 10,000 / 50,000 条
 uv run python tests/user/stress.py generate --rows 1000
 uv run python tests/user/stress.py import --base-url http://127.0.0.1:8010 --file tests/user/output/stress.csv
+
+# 上传上限（10 MiB = 10,485,760 字节）边界文件，内容均可通过导入校验；Git 忽略，可按此重新生成
+uv run python tests/user/stress.py generate --rows 32664 --output tests/user/data/stress_9mb_under_limit.csv  # 约 8.99 MiB，应成功
+uv run python tests/user/stress.py generate --rows 37004 --output tests/user/data/stress_10mb_over_limit.csv  # 约 10.19 MiB，应被拒绝
 ```
 
 每行使用不同 property ID，确保压力来自真实观测数量，而不是同一键重复后只剩一行。
