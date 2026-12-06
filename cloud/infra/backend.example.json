@@ -8,7 +8,6 @@
   "allowed_origins": [
     "${SPIP_FRONTEND_ORIGIN}"
   ],
-  "persist_uploads": false,
   "autoscaling_enabled": false,
   "api_max_tasks": 3,
   "worker_max_tasks": 4,

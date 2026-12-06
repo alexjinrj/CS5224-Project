@@ -58,7 +58,7 @@ class BackendRuntimeStack(Stack):
             "SPIP_JWT_ISSUER": config.jwt_issuer, "SPIP_JWT_AUDIENCE": ",".join(config.jwt_audience),
             "SPIP_AUTH_ENABLED": "true", "SPIP_AUTH_ISSUER": config.jwt_issuer,
             "SPIP_AUTH_CLIENT_ID": config.jwt_audience[0], "SPIP_AUTH_SCOPE": config.authorization_scopes[0],
-            "SPIP_API_PREFIX": "", "SPIP_JOB_LEASE_SECONDS": str(config.job_lease_seconds),
+            "SPIP_API_PREFIX": "",
             "PGSSLROOTCERT": "/opt/spip-cloud/rds-ca.pem",
         }
         secrets = {
@@ -86,8 +86,6 @@ class BackendRuntimeStack(Stack):
             container_environment = dict(environment)
             container_environment["SPIP_DB_POOL_SIZE"] = str(
                 config.api_db_pool_size if name == "api" else config.worker_db_pool_size)
-            if name == "worker" and config.persist_uploads:
-                container_environment["SPIP_PERSIST_UPLOADS"] = "1"
             container = task.add_container(
                 name, image=ecs.ContainerImage.from_registry(
                     image_repository.repository_uri + "@" + image_digests[name].value_as_string),

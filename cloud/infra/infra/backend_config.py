@@ -39,7 +39,6 @@ def load_config_file(path, environ=None):
 class BackendConfig:
     postgres_version: str = "18.6"  # Available in ap-southeast-1 on 2026-10-23.
     multi_az: bool = True
-    persist_uploads: bool = False
     autoscaling_enabled: bool = False
     api_max_tasks: int = 3
     api_min_tasks: int = 1
@@ -58,7 +57,6 @@ class BackendConfig:
     api_requests_per_target: int = 300
     api_cpu_target_percent: int = 60
     visibility_seconds: int = 900
-    job_lease_seconds: int = 840
     max_receive_count: int = 5
     upload_url_ttl_seconds: int = 300
     # Raw tenant uploads are only needed until their import finishes; the SQL rows remain.
@@ -104,8 +102,6 @@ class BackendConfig:
         for name, value in (("api_db_pool_size", self.api_db_pool_size), ("worker_db_pool_size", self.worker_db_pool_size)):
             if type(value) is not int or not 1 <= value <= 50:
                 raise ValueError(f"Invalid {name}")
-        if type(self.persist_uploads) is not bool:
-            raise ValueError("persist_uploads must be a JSON boolean")
         if type(self.multi_az) is not bool:
             raise ValueError("multi_az must be a JSON boolean")
         for value, low, high, name in [
@@ -117,8 +113,6 @@ class BackendConfig:
         ]:
             if type(value) is not int or not low <= value <= high:
                 raise ValueError(f"Invalid {name}")
-        if type(self.job_lease_seconds) is not int or not 1 <= self.job_lease_seconds <= self.visibility_seconds - 30:
-            raise ValueError("job_lease_seconds must leave at least 30 seconds before queue visibility expires")
         for email in self.alert_emails:
             if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
                 raise ValueError("alert_emails must contain valid email addresses")

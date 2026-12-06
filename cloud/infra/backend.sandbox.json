@@ -21,8 +21,6 @@
   ],
   "api_image": "${SPIP_AWS_ACCOUNT_ID}.dkr.ecr.ap-southeast-1.amazonaws.com/spip-backend@sha256:6d9a90d3bdccbadf6d6d634ed543a87c19a9b8ed628a12417e0fd17fa9ebaa18",
   "worker_image": "${SPIP_AWS_ACCOUNT_ID}.dkr.ecr.ap-southeast-1.amazonaws.com/spip-backend@sha256:6d9a90d3bdccbadf6d6d634ed543a87c19a9b8ed628a12417e0fd17fa9ebaa18",
-  "job_lease_seconds": 840,
-  "persist_uploads": true,
   "autoscaling_enabled": true,
   "api_max_tasks": 3,
   "worker_max_tasks": 4,

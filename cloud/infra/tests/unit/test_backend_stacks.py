@@ -8,9 +8,9 @@ from infra.backend_data_stack import BackendDataStack
 from infra.backend_runtime_stack import BackendRuntimeStack
 
 
-def stacks(runtime=False, persist_uploads=False, autoscaling_enabled=False, **resources):
+def stacks(runtime=False, autoscaling_enabled=False, **resources):
     config = BackendConfig(
-        persist_uploads=persist_uploads, autoscaling_enabled=autoscaling_enabled, **resources,
+        autoscaling_enabled=autoscaling_enabled, **resources,
         allowed_origins=("https://example.cloudfront.net",),
         api_image="123456789012.dkr.ecr.ap-southeast-1.amazonaws.com/api@sha256:" + "a" * 64,
         worker_image="123456789012.dkr.ecr.ap-southeast-1.amazonaws.com/worker@sha256:" + "b" * 64,
@@ -87,7 +87,8 @@ def test_application_cannot_receive_admin_or_migration_credentials():
         assert env["SPIP_AUTH_ENABLED"] == "true"
         assert env["SPIP_API_PREFIX"] == ""
         assert env["SPIP_AUTH_SCOPE"] == "spip/access"
-        assert env["SPIP_JOB_LEASE_SECONDS"] == "840"
+        assert env["SPIP_IMPORT_LEASE_SECONDS"] == "120"
+        assert not {"SPIP_JOB_LEASE_SECONDS", "SPIP_PERSIST_UPLOADS"} & set(env)  # retired /jobs flow
     # Administrative credentials are confined to an explicitly launched task.
     bootstrap = items(data, "AWS::ECS::TaskDefinition")[0]["Properties"]["ContainerDefinitions"][0]
     assert "SPIP_ADMIN_CREDENTIALS" in {secret["Name"] for secret in bootstrap["Secrets"]}
@@ -114,7 +115,7 @@ def test_application_cannot_receive_admin_or_migration_credentials():
 
 @pytest.mark.parametrize("kwargs", [
     {"multi_az": "false"}, {"visibility_seconds": 0}, {"max_receive_count": True},
-    {"job_lease_seconds": 900}, {"upload_retention_days": 1}, {"upload_retention_days": "30"},
+    {"upload_retention_days": 1}, {"upload_retention_days": "30"},
     {"allowed_origins": ("*",)}, {"allowed_origins": ("http://example.com",)},
 ])
 def test_invalid_configuration_is_rejected(kwargs):
@@ -129,21 +130,10 @@ def test_placeholder_runtime_is_rejected():
         BackendConfig.from_dict({"worker_command": "python worker.py"})
 
 
-@pytest.mark.parametrize("enabled", [False, True])
-def test_persistence_is_opt_in_and_worker_only(enabled):
-    _, runtime = stacks(runtime=True, persist_uploads=enabled)
-    for task in items(runtime, "AWS::ECS::TaskDefinition"):
-        container = task["Properties"]["ContainerDefinitions"][0]
-        env = {item["Name"]: item["Value"] for item in container["Environment"]}
-        if container["Name"] == "worker" and enabled:
-            assert env["SPIP_PERSIST_UPLOADS"] == "1"
-        else:
-            assert "SPIP_PERSIST_UPLOADS" not in env
-
-
-def test_persistence_rejects_string_boolean():
-    with pytest.raises(ValueError, match="persist_uploads"):
-        BackendConfig.from_dict({"persist_uploads": "true"})
+@pytest.mark.parametrize("key", ["persist_uploads", "job_lease_seconds"])
+def test_retired_job_settings_are_rejected(key):
+    with pytest.raises(TypeError):
+        BackendConfig.from_dict({key: True})
 
 
 def test_autoscaling_is_independent_bounded_and_drains_safely():

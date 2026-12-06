@@ -104,15 +104,8 @@ def main(argv: list[str] | None = None) -> int:
     status, _ = call("GET", f"{base}/analysis/DOES_NOT_EXIST_XYZ?scope=asset", args.token)
     check("unknown entity -> 404", status == 404, f"got {status}")
 
-    status, _ = call("GET", f"{base}/jobs/job_does_not_exist", args.token)
-    check("unknown job -> 404", status in (404, 401), f"got {status}")
-    if status == 401:
-        check("GET /jobs requires auth", True, "401 without/with invalid token")
-
-    payload = json.dumps({"upload_key": "tenants/none/uploads/x.csv", "entity_id": "X"}).encode()
-    status, body = call("POST", f"{base}/jobs", args.token, body=payload)
-    check("POST /jobs without Idempotency-Key -> 422", status in (422, 503),
-          f"got {status} (503 = pipeline not configured)")
+    status, _ = call("GET", f"{base}/imports/job_does_not_exist", args.token)
+    check("unknown import -> 404", status == 404, f"got {status}")
 
     print()
     failed = 0
