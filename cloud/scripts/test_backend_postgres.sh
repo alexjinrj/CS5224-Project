@@ -35,4 +35,5 @@ fi
 export PGSSLROOTCERT="$test_dir/server.crt"
 export SPIP_TEST_BACKEND_SOURCE="${SPIP_TEST_BACKEND_SOURCE:-$repo_dir/..}"
 uv run --locked --project "$repo_dir/runtime" pytest -q "$repo_dir/runtime/tests"
+# Optional extra pytest arguments, e.g. SPIP_PG_PYTEST_ARGS="-k affected -s".
 uv run --locked --project "$repo_dir/.." pytest -q ${SPIP_PG_PYTEST_ARGS:-} "$repo_dir/runtime/tests/test_runtime.py"
