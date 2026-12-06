@@ -44,6 +44,12 @@ CloudFront Deployed / Enabled，主队列及 DLQ 为空，无业务告警；五�
 
 ### 发布记录（2026-12-06）
 
+镜像 `c66da8c`（`sha256:6d9a90d3…`）：受影响统计组改用可走索引的查找，上传上限提高到 100 MiB。
+停写流程：单独部署 `BackendOperationsStack` → `migrate`（应用 `007_parent_group_index.sql`）→ `publish-runtime`
+（12,769 条公共观测、8 个私有租户，statistics_version `87e2119a…`）→ 全量部署 API / Worker → 发布前端 `c66da8c`。
+上传在约 09:27–09:33 UTC 不可用，读取不受影响。发布后 API / Worker 各 1 台运行新镜像、无重启，队列与 DLQ 为空，
+CloudFront health 200、未登录 401，前端 release 与资源核对通过。云端尚未用 100 MiB 文件实测。
+
 镜像 `918eb96`（`sha256:1d5def04…`）修复边界依据校验与报告范围。因统计指纹变化按停写流程发布：
 先单独部署 `BackendOperationsStack` → `publish-runtime`（12,769 条公共观测、7 个私有租户，
 statistics_version `cbd05120…`）→ 全量部署 API / Worker。上传在约 07:13–07:17 UTC 不可用，读取不受影响。
