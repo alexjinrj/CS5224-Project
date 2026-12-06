@@ -137,11 +137,7 @@ class LocalStore:
     def load(self, tenant_id):
         with self.connection(tenant_id) as conn:
             revision = conn.execute("SELECT value FROM state WHERE key='revision'").fetchone()[0]
-            key = (tenant_id, revision)
-            cached = self._cache.get(key)
-            if cached is not None:
-                return cached
-            return self._cache.put(key, self._visible(conn, tenant_id))
+            return self._cache.get_or_load((tenant_id, revision), lambda: self._visible(conn, tenant_id))
 
     def import_csv(self, frame, body, filename, tenant_id, metrics_path, rules_path='config/peer_rules.yaml', upload_job=None):
         if tenant_id == PUBLIC_TENANT:
@@ -160,30 +156,35 @@ class LocalStore:
             before = self._affected(conn, tenant_id, prepared)
             # Existing ambiguous source assets cannot silently become independent
             # comparable assets through an upload that omits boundary metadata.
-            for (entity_id, scope), group in prepared.groupby(["entity_id", "reporting_scope"]):
-                previous = conn.execute(
-                    "SELECT measurement_boundary FROM observation WHERE tenant_id IN (?, ?) AND entity_id=? AND reporting_scope=? AND measurement_boundary IN ('UNRESOLVED','COMBINED_COMPONENT','AGGREGATED_DEVELOPMENT') LIMIT 1",
-                    (PUBLIC_TENANT, tenant_id, entity_id, scope),
-                ).fetchone()
-                if previous:
-                    incoming = frame[frame.entity_id.astype(str).eq(entity_id)
-                                     & frame.reporting_scope.astype(str).str.lower().eq(scope)]
-                    for raw in incoming.to_dict('records'):
-                        if not text(raw.get('measurement_boundary')) or not text(raw.get('boundary_note')):
-                            raise ImportError_(f'{entity_id}: existing source boundary is {previous[0]}; explicitly supply measurement_boundary and boundary_note with evidence before replacing its observations')
+            # One chunked lookup per 500 identities instead of one query per entity.
+            identities = list(prepared[['entity_id', 'reporting_scope']].drop_duplicates().itertuples(index=False, name=None))
+            ambiguous = self._lookup_boundaries(
+                conn, tenant_id, identities,
+                "AND measurement_boundary IN ('UNRESOLVED','COMBINED_COMPONENT','AGGREGATED_DEVELOPMENT')")
+            if ambiguous:
+                raw_ids = frame.entity_id.astype(str)
+                raw_scopes = frame.reporting_scope.astype(str).str.lower()
+                unexplained = pd.Series(True, index=frame.index)
+                for column in ('measurement_boundary', 'boundary_note'):
+                    if column in frame:
+                        unexplained &= ~frame[column].map(lambda v: bool(text(v)))
+                    # A missing column leaves every row unexplained.
+                missing = set(zip(raw_ids[unexplained], raw_scopes[unexplained]))
+                for entity_id, scope in sorted(ambiguous):
+                    if (entity_id, scope) in missing:
+                        raise ImportError_(f'{entity_id}: existing source boundary is {ambiguous[(entity_id, scope)]}; explicitly supply measurement_boundary and boundary_note with evidence before replacing its observations')
             # Validate declared parents against the tenant-visible reporting units.
-            for row in prepared.to_dict('records'):
-                parent = text(row.get('parent_entity_id'))
-                if not parent:
-                    continue
-                parent_rows = prepared[(prepared.entity_id == parent) & (prepared.reporting_scope == row['reporting_scope'])]
-                stored_parent = conn.execute(
-                    "SELECT measurement_boundary FROM observation WHERE tenant_id IN (?, ?) AND entity_id=? AND reporting_scope=? ORDER BY CASE WHEN tenant_id=? THEN 1 ELSE 0 END DESC LIMIT 1",
-                    (PUBLIC_TENANT, tenant_id, parent, row['reporting_scope'], tenant_id),
-                ).fetchone()
-                parent_kind = parent_rows.iloc[0].measurement_boundary if len(parent_rows) else (stored_parent[0] if stored_parent else None)
+            # Parents in this upload win; otherwise the tenant's stored row beats PUBLIC.
+            uploaded_kind = {}
+            for entity_id, scope, kind in zip(prepared.entity_id, prepared.reporting_scope, prepared.measurement_boundary):
+                uploaded_kind.setdefault((entity_id, scope), kind)
+            declared = [(text(p), s) for p, s in zip(prepared.parent_entity_id, prepared.reporting_scope) if text(p)]
+            stored_kind = self._lookup_boundaries(
+                conn, tenant_id, list(dict.fromkeys(k for k in declared if k not in uploaded_kind)))
+            for key in declared:
+                parent_kind = uploaded_kind[key] if key in uploaded_kind else stored_kind.get(key)
                 if parent_kind != 'AGGREGATED_DEVELOPMENT':
-                    raise ImportError_(f'parent_entity_id {parent!r} is not a visible, explicitly aggregated reporting unit')
+                    raise ImportError_(f'parent_entity_id {key[0]!r} is not a visible, explicitly aggregated reporting unit')
             keys = {tuple(r[k] for k in UPSERT_KEY) for r in before if r['tenant_id'] == tenant_id}
             updated = sum(tuple(row[k] for k in UPSERT_KEY) in keys for row in prepared.to_dict('records'))
             # Reuse already-read old metadata. Avoid four SQL lookups and four
@@ -200,6 +201,18 @@ class LocalStore:
                 prepared[column] = [value if pd.notna(value) else inherited.get(key, {}).get(column)
                                     for key, value in zip(identities, prepared[column])]
             meta_updates = prepared[['entity_id', 'reporting_scope', *columns]].drop_duplicates(['entity_id','reporting_scope'])
+            # COALESCE(new, old) only changes a stored tenant row when a non-null
+            # new value differs. `before` holds every tenant row of the uploaded
+            # entities, so skip the round trip for unchanged or brand-new entities.
+            stored = {}
+            for row in before:
+                if row['tenant_id'] == tenant_id:
+                    stored.setdefault((row['entity_id'], row['reporting_scope']), []).append(row)
+            meta_updates = meta_updates[[
+                any(value is not None and pd.notna(value) and old[c] != value
+                    for old in stored.get((r['entity_id'], r['reporting_scope']), ())
+                    for c, value in ((c, r[c]) for c in columns))
+                for r in meta_updates.to_dict('records')]]
             conn.executemany('UPDATE observation SET ' + ','.join(f'{c}=COALESCE(?,{c})' for c in columns)
                              + ' WHERE tenant_id=? AND entity_id=? AND reporting_scope=?',
                              [(*[r[c] for c in columns], tenant_id, r['entity_id'], r['reporting_scope'])
@@ -230,6 +243,21 @@ class LocalStore:
                 if completed.rowcount != 1:
                     raise RuntimeError('Upload lease was superseded before commit')
         return summary
+
+    @staticmethod
+    def _lookup_boundaries(conn, tenant_id, identities, condition=''):
+        """Map (entity_id, scope) -> measurement_boundary, tenant rows before PUBLIC."""
+        found = {}
+        for start in range(0, len(identities), 500):
+            chunk = identities[start:start+500]
+            rows = conn.execute(
+                'SELECT entity_id,reporting_scope,measurement_boundary FROM observation WHERE tenant_id IN (?,?) '
+                f'{condition} AND (entity_id,reporting_scope) IN (' + ','.join('(?,?)' for _ in chunk) + ') '
+                'ORDER BY CASE WHEN tenant_id=? THEN 0 ELSE 1 END',
+                (PUBLIC_TENANT, tenant_id, *[v for pair in chunk for v in pair], tenant_id))
+            for row in rows:
+                found.setdefault((row['entity_id'], row['reporting_scope']), row['measurement_boundary'])
+        return found
 
     def archive_import(self, conn, import_id, tenant_id, filename, body, summary, upload_job):
         conn.execute("INSERT INTO data_import (import_id, tenant_id, filename, original_csv, summary) VALUES (?, ?, ?, ?, ?)",
@@ -336,6 +364,22 @@ class LocalStore:
             result['data_revision'] = int(revision[0]) if revision else 0
             result['statistics_version'] = signature
             return result
+
+    def catalogue_version(self, tenant_id):
+        """Cheap token that changes whenever this tenant's catalogue can change.
+
+        Tenant uploads bump ``revision:<tenant>``; a public publication changes the
+        ``baseline`` digest and the statistics signature in ``cohort_meta``.
+        """
+        with self.connection(tenant_id) as conn:
+            return self._data_version(conn, tenant_id)
+
+    @staticmethod
+    def _data_version(conn, tenant_id):
+        state = conn.execute("SELECT key,value FROM state WHERE key IN ('baseline',?) ORDER BY key",
+                             ('revision:' + tenant_id,)).fetchall()
+        meta = conn.execute('SELECT signature FROM cohort_meta ORDER BY signature').fetchall()
+        return tuple((row[0], row[1]) for row in state) + tuple(row[0] for row in meta)
 
     def catalogue(self, tenant_id, scope=None):
         """SQL projection, not a Python groupby over every observation."""

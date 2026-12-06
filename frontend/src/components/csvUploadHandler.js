@@ -118,7 +118,9 @@ export async function importCsv(file, { apiFetch = authenticatedFetch, objectFet
       const bytes = await file.arrayBuffer()
       const digest = await crypto.subtle.digest('SHA-256', bytes)
       const sha256 = Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('')
-      const upload = await requestJson(`${baseUrl}/uploads`, { method: 'POST' }, apiFetch)
+      // Declaring the size lets the API refuse oversized files and sign the exact length.
+      const upload = await requestJson(`${baseUrl}/uploads`, { method: 'POST', body: JSON.stringify({ size: file.size }),
+        headers: { 'Content-Type': 'application/json' } }, apiFetch)
       // The signed URL supplies authentication; never forward Cognito tokens to S3.
       const response = await objectFetch(upload.upload_url, { method: 'PUT', body: file, headers: { 'Content-Type': 'text/csv' } })
       if (!response.ok) throw new Error('The file could not be uploaded. Please retry.')

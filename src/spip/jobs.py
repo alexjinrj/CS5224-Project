@@ -375,13 +375,14 @@ class S3Uploader:
             )
         return self._client
 
-    def presign(self, tenant_id: str) -> dict:
+    def presign(self, tenant_id: str, size: int | None = None) -> dict:
+        """Presign one PUT. With ``size``, Content-Length is part of the signature,
+        so S3 itself rejects any body of a different length (no oversized objects)."""
         key = upload_key(tenant_id)
-        url = self.client.generate_presigned_url(
-            "put_object",
-            Params={"Bucket": self.bucket, "Key": key, "ContentType": "text/csv"},
-            ExpiresIn=self.ttl_seconds,
-        )
+        params = {"Bucket": self.bucket, "Key": key, "ContentType": "text/csv"}
+        if size is not None:
+            params["ContentLength"] = size
+        url = self.client.generate_presigned_url("put_object", Params=params, ExpiresIn=self.ttl_seconds)
         return {
             "upload_url": url,
             "method": "PUT",

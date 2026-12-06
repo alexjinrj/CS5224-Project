@@ -12,6 +12,7 @@ import pandas as pd
 import psycopg
 from psycopg import sql
 
+from . import db_pool
 from .datastore import FRAME_COLUMNS, _TtlCache
 from .import_baseline import UPSERT_KEY
 from .local_store import LocalStore
@@ -81,13 +82,16 @@ class PostgresStore(LocalStore):
     def __init__(self, url, uploader=None):
         self.url = url
         self.uploader = uploader or S3Uploader(os.environ.get('SPIP_TENANT_DATA_BUCKET', ''))
-        self._cache = _TtlCache(30)
+        # Bounded: one visible frame per active tenant version (tens of MB at most each).
+        self._cache = _TtlCache(float(os.environ.get('SPIP_FRAME_CACHE_SECONDS', '300')),
+                                int(os.environ.get('SPIP_FRAME_CACHE_MAX', '16')))
         self.metrics = os.environ.get('SPIP_METRICS', 'config/metrics.yaml')
         self.rules = os.environ.get('SPIP_RULES', 'config/peer_rules.yaml')
 
     @contextmanager
     def connection(self, tenant_id=None, write_scope='queue'):
-        with psycopg.connect(self.url, row_factory=records) as conn:
+        with db_pool.connection(self.url) as conn:
+            conn.row_factory = records
             conn.execute('SET LOCAL search_path TO runtime, pg_catalog')
             conn.execute(sql.SQL('SET LOCAL app.tenant_id = {}').format(sql.Literal(tenant_id or '')))
             yield Connection(conn, self, tenant_id, write_scope)
@@ -135,6 +139,16 @@ class PostgresStore(LocalStore):
         return pd.DataFrame(rows, columns=FRAME_COLUMNS).drop_duplicates([k for k in UPSERT_KEY if k != 'tenant_id'], keep='first')
 
     def load(self, tenant_id):
+        """Tenant-visible frame, cached per data version; one loader per version.
+
+        The version is read before the frame, so a cached frame is never older
+        than its key: any later upload or publication changes the key and misses.
+        """
+        with self.connection(tenant_id) as conn:
+            version = self._data_version(conn, tenant_id)
+        return self._cache.get_or_load((tenant_id, version), lambda: self._load_frame(tenant_id))
+
+    def _load_frame(self, tenant_id):
         with self.connection(tenant_id) as conn:
             conn.execute('BEGIN')
             return self._visible(conn, tenant_id)

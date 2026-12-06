@@ -189,3 +189,50 @@ def test_pg_tenant_erasure_removes_every_private_location_and_nothing_else(runti
     assert totals() == before
     assert api.report('erase_keep', 'USER_TEST_TOWER_A', 2025, 'asset', 'config/metrics.yaml', 'config/peer_rules.yaml')['metrics'] == keep_report['metrics']
     assert UploadJobs(api).recent('erase_me') == []
+
+
+def test_pg_pooled_connections_never_carry_tenant_context_or_locks(runtime, monkeypatch):
+    from spip import db_pool
+    store, api, objects, url = runtime
+    monkeypatch.setenv('SPIP_DB_POOL_SIZE', '1')  # force reuse of one physical connection
+    db_pool.close_all()
+    try:
+        with api.connection('alpha') as conn:
+            pid = conn.execute('SELECT pg_backend_pid()').fetchone()[0]
+            assert conn.execute("SELECT current_setting('app.tenant_id', true)").fetchone()[0] == 'alpha'
+            conn.raw.execute('SELECT pg_advisory_xact_lock(424242)')
+        with api.connection() as conn:
+            assert conn.execute('SELECT pg_backend_pid()').fetchone()[0] == pid  # same session reused
+            assert conn.execute("SELECT current_setting('app.tenant_id', true)").fetchone()[0] in ('', None)
+            assert conn.execute("SELECT COUNT(*) FROM observation WHERE tenant_id='alpha'").fetchone()[0] == 0
+            assert conn.raw.execute('SELECT COUNT(*) FROM pg_locks WHERE locktype=%s AND pid=pg_backend_pid()',
+                                ('advisory',)).fetchone()[0] == 0
+        with pytest.raises(Exception):
+            with api.connection('alpha') as conn:
+                conn.execute("SELECT set_config('app.tenant_id','beta',true)")
+                raise RuntimeError('rolled back')
+        with api.connection() as conn:
+            assert conn.execute("SELECT current_setting('app.tenant_id', true)").fetchone()[0] in ('', None)
+    finally:
+        db_pool.close_all()
+
+
+def test_pg_frame_cache_is_per_tenant_and_misses_after_an_upload(runtime):
+    from spip.import_pipeline import UploadJobs, process_import
+    store, api, objects, url = runtime
+    first = api.load('gamma')
+    assert api.load('gamma') is first  # served from the per-version cache
+    assert 'USER_TEST_TOWER_B' not in set(first.entity_id)
+    other = api.load('delta')
+    upload(api, objects, 'gamma', filename='tower_b', key='gamma-b')
+    class Queue:
+        def __init__(self): self.messages = []
+        def send(self, message): self.messages.append(message)
+    queue = Queue()
+    UploadJobs(api).dispatch(queue)
+    for message in queue.messages:
+        assert process_import(store, message, 'config/metrics.yaml', 'config/peer_rules.yaml') == 'SUCCEEDED'
+    fresh = api.load('gamma')
+    assert fresh is not first and 'USER_TEST_TOWER_B' in set(fresh.entity_id)
+    assert api.load('delta') is other  # another tenant's version did not change
+    assert 'USER_TEST_TOWER_B' not in set(other.entity_id)

@@ -11,6 +11,13 @@ class BackendConfig:
     persist_uploads: bool = False
     autoscaling_enabled: bool = False
     api_max_tasks: int = 3
+    api_min_tasks: int = 1
+    api_cpu: int = 256
+    api_memory_mib: int = 512
+    # Per-process PostgreSQL pool caps; (api_max * api_pool + worker_max * worker_pool)
+    # must stay below the RDS max_connections of the instance class.
+    api_db_pool_size: int = 8
+    worker_db_pool_size: int = 4
     worker_max_tasks: int = 4
     worker_min_tasks: int = 1
     import_queue_name: str | None = None
@@ -56,9 +63,16 @@ class BackendConfig:
         ]:
             if type(value) is not int or not low <= value <= high:
                 raise ValueError(f"Invalid {name}")
-        sizes = {512: range(1024, 4097, 1024), 1024: range(2048, 8193, 1024), 2048: range(4096, 16385, 1024), 4096: range(8192, 30721, 1024)}
+        sizes = {256: (512, 1024, 2048), 512: range(1024, 4097, 1024), 1024: range(2048, 8193, 1024), 2048: range(4096, 16385, 1024), 4096: range(8192, 30721, 1024)}
         if type(self.worker_cpu) is not int or type(self.worker_memory_mib) is not int or self.worker_memory_mib not in sizes.get(self.worker_cpu, ()):
             raise ValueError("Unsupported worker CPU/memory combination")
+        if type(self.api_cpu) is not int or type(self.api_memory_mib) is not int or self.api_memory_mib not in sizes.get(self.api_cpu, ()):
+            raise ValueError("Unsupported API CPU/memory combination")
+        if type(self.api_min_tasks) is not int or not 1 <= self.api_min_tasks <= self.api_max_tasks:
+            raise ValueError("Invalid api_min_tasks")
+        for name, value in (("api_db_pool_size", self.api_db_pool_size), ("worker_db_pool_size", self.worker_db_pool_size)):
+            if type(value) is not int or not 1 <= value <= 50:
+                raise ValueError(f"Invalid {name}")
         if type(self.persist_uploads) is not bool:
             raise ValueError("persist_uploads must be a JSON boolean")
         if type(self.multi_az) is not bool:

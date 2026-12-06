@@ -140,6 +140,45 @@ class CohortStore:
         if not cursor.n:
             cursor.pivot, cursor.rank, cursor.total = None, 0, 0.0
 
+    def remove_many(self, cohort, members, chunk=500):
+        """Remove several members of one cohort with a few set-based statements.
+
+        Equivalent to calling ``remove`` for each member in turn: the rank drops by
+        the number of removed keys below the pivot; if the pivot itself goes, its
+        nearest remaining predecessor (or else successor) takes over with the exact
+        rank that sequence would leave. ``finish`` then walks to the median as before.
+        """
+        self.flush()
+        cursor = self._cursor(cohort)
+        members = sorted(set(members))
+        keys = []
+        for start in range(0, len(members), chunk):
+            part = members[start:start + chunk]
+            marks = ','.join('?' for _ in part)
+            rows = self.conn.execute(f'SELECT value,member FROM cohort_value WHERE owner=? AND cohort=? AND member IN ({marks})',
+                                     (self.owner, cohort, *part)).fetchall()
+            keys.extend((row[0], row[1]) for row in rows)
+            if rows:
+                self.conn.execute(f'DELETE FROM cohort_value WHERE owner=? AND cohort=? AND member IN ({marks})',
+                                  (self.owner, cohort, *part))
+        if not keys:
+            return
+        cursor.n -= len(keys)
+        cursor.total -= sum(key[0] for key in keys)
+        if not cursor.n:
+            cursor.pivot, cursor.rank, cursor.total = None, 0, 0.0
+            return
+        pivot = cursor.pivot
+        below = sum(key < pivot for key in keys)
+        if pivot in keys:
+            previous = self._neighbor(cohort, pivot, False)
+            if previous:
+                cursor.pivot, cursor.rank = previous, cursor.rank - 1 - below
+            else:
+                cursor.pivot, cursor.rank = self._neighbor(cohort, pivot), 1
+        else:
+            cursor.rank -= below
+
     def insert(self, cohort, member, value):
         cursor = self._cursor(cohort)
         self.pending.append((self.owner, cohort, member, value))
@@ -153,7 +192,7 @@ class CohortStore:
 
     def update(self, before, after, registry, rules):
         old, new = contributions(before, registry), contributions(after, registry)
-        changes = []
+        changes, removals = [], {}
         for identity in sorted(old.keys() | new.keys()):
             a, b = old.get(identity), new.get(identity)
             if a == b:
@@ -161,7 +200,11 @@ class CohortStore:
             changes.append((a,b))
             if a:
                 for _, cohort in cohort_keys(a, rules):
-                    self.remove(cohort, a['member'])
+                    removals.setdefault(cohort, []).append(a['member'])
+        # One set-based delete per cohort instead of several round trips per value:
+        # re-uploading N existing rows used to cost O(N) network trips.
+        for cohort in sorted(removals):
+            self.remove_many(cohort, removals[cohort])
         # Batch inserts over the PostgreSQL protocol after all removals. This
         # keeps exact cursor arithmetic without one network trip per new value.
         for _, b in changes:

@@ -69,11 +69,14 @@ class DbMembershipStore:
 
     def active_tenant(self, subject: str) -> Optional[str]:
         try:
-            import psycopg
+            from psycopg.rows import tuple_row
+            from . import db_pool
         except ImportError as exc:  # pragma: no cover - configuration error
             raise RuntimeError("psycopg is required for database membership lookup") from exc
 
-        with psycopg.connect(self.tenant_url) as conn:
+        # Pooled: one transaction per lookup, so the LOCAL user context ends with it.
+        with db_pool.connection(self.tenant_url) as conn:
+            conn.row_factory = tuple_row
             with conn.cursor() as cur:
                 cur.execute("SELECT set_config('app.user_sub', %s, true)", (subject,))
                 cur.execute(

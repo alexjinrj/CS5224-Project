@@ -230,3 +230,19 @@ def test_job_queue_sends_envelope_when_client_injected():
     queue = JobQueue("https://queue.invalid", client=FakeClient())
     queue.send({"job_id": "j1"})
     assert sent == [("https://queue.invalid", {"job_id": "j1"})]
+
+
+def test_declared_upload_size_is_bounded_and_signed(pipeline, monkeypatch):
+    _, s3, _ = pipeline
+    for size in (0, 10 * 1024 * 1024 + 1):
+        assert client.post("/uploads", json={"size": size}).status_code == 413
+    assert s3.presigned == []  # nothing is signed for refused sizes
+
+    class CloudStore:
+        cloud_uploads = True
+    monkeypatch.setattr(api, "_datasource", CloudStore())
+    monkeypatch.setattr(api, "_import_queue", object())
+    assert client.post("/uploads", json={"size": 1234}).status_code == 201
+    assert s3.presigned[-1][1]["ContentLength"] == 1234  # S3 rejects any other body length
+    assert client.post("/uploads").status_code == 201  # older browsers still work during rollout
+    assert "ContentLength" not in s3.presigned[-1][1]

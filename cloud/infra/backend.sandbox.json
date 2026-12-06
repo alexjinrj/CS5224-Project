@@ -19,17 +19,21 @@
   "authorization_scopes": [
     "spip/access"
   ],
-  "api_image": "825990809862.dkr.ecr.ap-southeast-1.amazonaws.com/spip-backend@sha256:203abf6b85b8d8648010ebe84c9299a99b4b32ddc1b82ff2214d11098bde5191",
-  "worker_image": "825990809862.dkr.ecr.ap-southeast-1.amazonaws.com/spip-backend@sha256:203abf6b85b8d8648010ebe84c9299a99b4b32ddc1b82ff2214d11098bde5191",
+  "api_image": "825990809862.dkr.ecr.ap-southeast-1.amazonaws.com/spip-backend@sha256:4647d4348d58f8efecda1041af79701566621349b05dbd9fd1997ba641fac3aa",
+  "worker_image": "825990809862.dkr.ecr.ap-southeast-1.amazonaws.com/spip-backend@sha256:4647d4348d58f8efecda1041af79701566621349b05dbd9fd1997ba641fac3aa",
   "job_lease_seconds": 840,
   "persist_uploads": true,
   "autoscaling_enabled": true,
   "api_max_tasks": 3,
   "worker_max_tasks": 4,
   "worker_cpu": 1024,
-  "worker_memory_mib": 4096,
+  "worker_memory_mib": 2048,
   "alert_emails": [],
   "worker_min_tasks": 1,
   "import_queue_name": "spip-sandbox-cloud-imports",
-  "import_dlq_name": "spip-sandbox-cloud-imports-dlq"
+  "import_dlq_name": "spip-sandbox-cloud-imports-dlq",
+  "api_cpu": 512,
+  "api_memory_mib": 1024,
+  "api_requests_per_target": 150,
+  "api_cpu_target_percent": 50
 }

@@ -128,3 +128,38 @@ def test_aliases_use_one_canonical_member_before_region_fallback(tmp_path):
         assert indexed==analyse_dataframe_to_contract(store.load('A'),'TARGET',METRICS,RULES,2025,tenant_id='A')
         assert indexed['peer_cohort']['sample_size_n']==5
         assert indexed['peer_cohort']['fallback_reason']=='same_property_type'
+
+
+def test_batch_removal_leaves_exactly_the_state_of_sequential_removal():
+    rng = random.Random(7)
+    def database():
+        connection = sqlite3.connect(':memory:')
+        connection.row_factory = sqlite3.Row
+        connection.executescript(SCHEMA)
+        return connection
+    one, many = database(), database()
+    values = {}
+    for batch in range(150):
+        sequential, batched = CohortStore(one, 'PUBLIC'), CohortStore(many, 'PUBLIC')
+        doomed = rng.sample(sorted(values), k=min(len(values), rng.randrange(0, 15)))
+        if rng.random() < .1:
+            doomed = sorted(values)  # empty the cohort entirely
+        for member in doomed:
+            sequential.remove('cohort', member)
+            del values[member]
+        batched.remove_many('cohort', doomed + doomed[:2] + ['absent'])  # duplicates/unknowns are no-ops
+        for _ in range(rng.randrange(0, 12)):
+            member = f'm{rng.randrange(60)}'
+            if member in values:
+                continue
+            value = rng.randrange(10)  # many ties, so pivot deletion is frequent
+            values[member] = value
+            sequential.insert('cohort', member, value)
+            batched.insert('cohort', member, value)
+        sequential.finish()
+        batched.finish()
+        assert tuple(one.execute('SELECT * FROM cohort_stats').fetchone() or ()) == \
+               tuple(many.execute('SELECT * FROM cohort_stats').fetchone() or ())
+        if values:
+            row = many.execute('SELECT * FROM cohort_stats').fetchone()
+            assert (row['pivot_value'] + row['upper_value']) / 2 == statistics.median(values.values())

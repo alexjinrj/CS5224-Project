@@ -18,6 +18,7 @@ Run: uv run spip --reload
 from __future__ import annotations
 
 import asyncio
+import gzip
 import hashlib
 import json
 import os
@@ -33,7 +34,7 @@ import pandas as pd
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
 from .auth import AuthError, Authenticator, InvalidToken, NoMembership, Principal, build_authenticator
@@ -42,7 +43,7 @@ from .contract import (
     EntityNotFound,
     analyse_dataframe_to_contract,
 )
-from .datastore import DataSource, build_data_source
+from .datastore import DataSource, KeyedGates, build_data_source
 from .boundaries import is_benchmarkable, quality_for
 from .jobs import (
     IdempotencyConflict,
@@ -108,6 +109,7 @@ _datasource: DataSource = build_data_source()
 # Upload presigning, job state and dispatch are absent locally; routes answer 503.
 _job_store, _uploader, _job_queue = build_pipeline()
 _import_queue = JobQueue(os.environ['SPIP_IMPORT_QUEUE_URL']) if os.environ.get('SPIP_IMPORT_QUEUE_URL') else None
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 
 
 class JobRequest(BaseModel):
@@ -168,6 +170,7 @@ def _analyse(df, entity_id: str, reporting_year: int | None, scope: str, tenant:
 
 _analysis_lock = threading.Lock()
 _analysis_cache: OrderedDict[tuple, tuple[float, object, dict]] = OrderedDict()
+_analysis_gates = KeyedGates()
 
 
 def _cached_analysis(df, entity_id: str, reporting_year: int | None, scope: str, tenant: str) -> dict:
@@ -181,26 +184,52 @@ def _cached_analysis(df, entity_id: str, reporting_year: int | None, scope: str,
         return _analyse(df, entity_id, reporting_year, scope, tenant)
 
     key = (id(df), tenant, scope, entity_id, reporting_year)
-    now = time.monotonic()
-    with _analysis_lock:
-        hit = _analysis_cache.get(key)
-        if hit is not None and hit[0] > now:
-            _analysis_cache.move_to_end(key)
-            return hit[2]
-        _analysis_cache.pop(key, None)
 
-    result = _analyse(df, entity_id, reporting_year, scope, tenant)
-    with _analysis_lock:
-        _analysis_cache[key] = (now + ANALYSIS_TTL, df, result)
-        while len(_analysis_cache) > ANALYSIS_MAX:
-            _analysis_cache.popitem(last=False)
+    def cached():
+        with _analysis_lock:
+            hit = _analysis_cache.get(key)
+            if hit is not None and hit[0] > time.monotonic():
+                _analysis_cache.move_to_end(key)
+                return hit[2]
+            _analysis_cache.pop(key, None)
+            return None
+
+    result = cached()
+    if result is not None:
+        return result
+    with _analysis_gates.hold(key):
+        result = cached()
+        if result is not None:
+            return result
+        result = _analyse(df, entity_id, reporting_year, scope, tenant)
+        with _analysis_lock:
+            _analysis_cache[key] = (time.monotonic() + ANALYSIS_TTL, df, result)
+            while len(_analysis_cache) > ANALYSIS_MAX:
+                _analysis_cache.popitem(last=False)
     return result
 
 
 @app.get("/health")
-def health() -> dict:
-    """Liveness only; readiness is asserted by the deployment, not here."""
+async def health() -> dict:
+    """Liveness only; readiness is asserted by the deployment, not here.
+
+    ``async`` on purpose: it answers on the event loop, so a saturated request
+    thread pool cannot make the load balancer replace a busy but healthy task.
+    """
     return {"status": "ok"}
+
+
+try:
+    from psycopg_pool import PoolTimeout
+except ImportError:  # pragma: no cover - local SQLite installs without the pool
+    PoolTimeout = None
+
+if PoolTimeout is not None:
+    @app.exception_handler(PoolTimeout)
+    async def _database_busy(request: Request, exc: Exception) -> JSONResponse:
+        """Shed load explicitly instead of a 500 when every pooled connection is busy."""
+        return JSONResponse({'detail': 'The service is busy; please retry shortly.'},
+                            status_code=503, headers={'Retry-After': '2'})
 
 
 def _text(value) -> str:
@@ -210,8 +239,48 @@ def _text(value) -> str:
     return str(value).strip()
 
 
+class _VersionedCache:
+    """Small per-process cache of encoded catalogue responses.
+
+    Keys include the tenant's data version, so a completed upload or a public
+    publication is visible on the next request; the TTL bounds any other drift.
+    """
+
+    def __init__(self, ttl=60.0, size=256):
+        self.ttl, self.size, self.lock, self.entries = ttl, size, threading.Lock(), OrderedDict()
+        self.gates = KeyedGates()
+
+    def get_or_load(self, key, loader):
+        hit = self.get(key)
+        if hit is not None:
+            return hit
+        with self.gates.hold(key):
+            hit = self.get(key)
+            return hit if hit is not None else self.put(key, loader())
+
+    def get(self, key):
+        with self.lock:
+            hit = self.entries.get(key)
+            if hit and hit[0] > time.monotonic():
+                self.entries.move_to_end(key)
+                return hit[1]
+            self.entries.pop(key, None)
+            return None
+
+    def put(self, key, value):
+        with self.lock:
+            self.entries[key] = (time.monotonic() + self.ttl, value)
+            while len(self.entries) > self.size:
+                self.entries.popitem(last=False)
+        return value
+
+
+_catalogue_cache = _VersionedCache(float(os.environ.get('SPIP_CATALOGUE_CACHE_SECONDS', '60')))
+
+
 @app.get(f"{PREFIX}/entities")
 def list_entities(
+    request: Request,
     scope: str | None = None,
     principal: Principal = Depends(get_principal),
 ) -> JSONResponse:
@@ -222,8 +291,20 @@ def list_entities(
     stable cross-vintage keys.
     """
     if isinstance(_datasource, LocalStore):
-        entities = _datasource.catalogue(principal.tenant_id, _scope(scope).value if scope else None)
-        return JSONResponse({'count': len(entities), 'tenant_id': principal.tenant_id, 'entities': entities})
+        scope_value = _scope(scope).value if scope else None
+        key = (_datasource, principal.tenant_id, scope_value, _datasource.catalogue_version(principal.tenant_id))
+        def encode():
+            entities = _datasource.catalogue(principal.tenant_id, scope_value)
+            raw = json.dumps({'count': len(entities), 'tenant_id': principal.tenant_id, 'entities': entities}).encode()
+            # Compressed once per data version. API Gateway caps a response at 10 MB,
+            # which an uncompressed catalogue of ~30k properties already exceeds.
+            return raw, gzip.compress(raw, compresslevel=6)
+        bodies = _catalogue_cache.get_or_load(key, encode)
+        headers = {'Vary': 'Accept-Encoding'}
+        if 'gzip' in request.headers.get('accept-encoding', '').lower():
+            return Response(content=bodies[1], media_type='application/json',
+                            headers={**headers, 'Content-Encoding': 'gzip'})
+        return Response(content=bodies[0], media_type='application/json', headers=headers)
     df = _datasource.load(principal.tenant_id)
     if scope is not None:
         df = df[df["reporting_scope"].astype(str).str.lower() == _scope(scope).value]
@@ -431,16 +512,28 @@ def _pipeline_ready() -> None:
         raise HTTPException(status_code=503, detail="upload pipeline is not configured")
 
 
+class UploadReservation(BaseModel):
+    size: int | None = None
+
+
 @app.post(f"{PREFIX}/uploads", status_code=201)
-def post_uploads(principal: Principal = Depends(get_principal)) -> JSONResponse:
-    """Presign a browser PUT into the caller's own tenant upload prefix."""
+def post_uploads(payload: UploadReservation | None = None,
+                 principal: Principal = Depends(get_principal)) -> JSONResponse:
+    """Presign a browser PUT into the caller's own tenant upload prefix.
+
+    When the client states the file size, oversized files are refused before any
+    bytes move, and the signed URL only accepts a body of exactly that length.
+    """
+    size = payload.size if payload else None
+    if size is not None and not 0 < size <= MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail='CSV must be between 1 byte and 10 MiB')
     if getattr(_datasource, 'cloud_uploads', False):
         if _uploader is None or _import_queue is None:
             raise HTTPException(status_code=503, detail='S3 import service is not configured')
         if principal.tenant_id == 'PUBLIC':
             raise HTTPException(status_code=403, detail='The public baseline is read-only')
-    else:
-        _pipeline_ready()
+        return JSONResponse(_uploader.presign(principal.tenant_id, size), status_code=201)
+    _pipeline_ready()
     return JSONResponse(_uploader.presign(principal.tenant_id), status_code=201)
 
 

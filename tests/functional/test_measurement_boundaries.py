@@ -212,3 +212,21 @@ def test_known_parent_value_is_referenced_not_allocated_and_never_borrowed_from_
     parent['reporting_year'] = 2024
     metric = energy(analyse(pd.concat([parent, child]), 'CHILD0'))
     assert metric['data_quality']['parent_observation']['reported_value'] is None
+
+
+def test_batched_boundary_checks_hold_across_lookup_chunks(tmp_path, baseline):
+    """Set-based validation (500 identities per query) keeps the per-entity rules."""
+    path = tmp_path / 'baseline.csv'
+    baseline.to_csv(path, index=False)
+    store = LocalStore(tmp_path / 'db.sqlite3', path)
+    filler = _rows(count=600, prefix='BULK')
+    unresolved = _rows(entity_id=MARINA).drop(columns=['measurement_boundary'])
+    with pytest.raises(ImportError_, match=MARINA):
+        store.import_csv(pd.concat([filler, unresolved]), b'raw', 'bulk.csv', 'tenant_a', METRICS)
+    development = _rows(prefix='DEV', boundary='AGGREGATED_DEVELOPMENT')
+    children = _rows(count=600, prefix='CHILD', parent_entity_id='DEV0', boundary_note='Synthetic child fixture')
+    orphan = _rows(prefix='ORPHAN', parent_entity_id='BULK3', boundary_note='Synthetic orphan fixture')
+    with pytest.raises(ImportError_, match="'BULK3'"):
+        store.import_csv(pd.concat([development, children, orphan]), b'raw', 'kids.csv', 'tenant_a', METRICS)
+    summary = store.import_csv(pd.concat([development, children]), b'raw', 'kids.csv', 'tenant_a', METRICS)
+    assert summary['inserted'] == 601

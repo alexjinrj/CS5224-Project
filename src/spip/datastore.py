@@ -15,6 +15,7 @@ another tenant are never returned, which is what makes entity reads authorisable
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import os
 import threading
 import time
@@ -63,13 +64,44 @@ class _Entry:
     frame: pd.DataFrame
 
 
+class KeyedGates:
+    """Per-key locks so concurrent cache misses of one key compute it once.
+
+    Without this, N requests arriving at a cold task each rebuild the same
+    tenant frame or report at once and starve the CPU (a cache stampede).
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._gates: dict = {}
+
+    @contextmanager
+    def hold(self, key):
+        with self._lock:
+            gate, users = self._gates.get(key, (None, 0))
+            gate = gate or threading.Lock()
+            self._gates[key] = (gate, users + 1)
+        try:
+            with gate:
+                yield
+        finally:
+            with self._lock:
+                users = self._gates[key][1] - 1
+                if users:
+                    self._gates[key] = (gate, users)
+                else:
+                    del self._gates[key]
+
+
 class _TtlCache:
     """Small process-local cache; PostgreSQL loads are expensive per request."""
 
-    def __init__(self, ttl_seconds: float):
+    def __init__(self, ttl_seconds: float, max_entries: int = 128):
         self.ttl = ttl_seconds
+        self.max_entries = max_entries
         self._entries: dict[tuple, _Entry] = {}
         self._lock = threading.Lock()
+        self._gates = KeyedGates()
 
     def get(self, key: tuple) -> Optional[pd.DataFrame]:
         with self._lock:
@@ -85,10 +117,19 @@ class _TtlCache:
             expired = [k for k, entry in self._entries.items() if entry.expires_at <= time.monotonic()]
             for old_key in expired:
                 self._entries.pop(old_key, None)
-            while len(self._entries) >= 128:
+            while len(self._entries) >= self.max_entries:
                 self._entries.pop(next(iter(self._entries)))
             self._entries[key] = _Entry(time.monotonic() + self.ttl, frame)
         return frame
+
+    def get_or_load(self, key: tuple, loader) -> pd.DataFrame:
+        """Return the cached value, or run ``loader`` once while other callers wait."""
+        hit = self.get(key)
+        if hit is not None:
+            return hit
+        with self._gates.hold(key):
+            hit = self.get(key)
+            return hit if hit is not None else self.put(key, loader())
 
 
 def _normalise(df: pd.DataFrame) -> pd.DataFrame:

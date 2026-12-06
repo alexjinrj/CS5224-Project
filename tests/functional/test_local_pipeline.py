@@ -229,3 +229,25 @@ def test_analytics_uses_no_temporary_file_and_separates_scope(monkeypatch):
     eui = next(m for m in result['metrics'] if m['metric_code'] == 'ENERGY_INTENSITY_EUI')
     assert eui['standardised_value'] == pytest.approx(182.5)
 
+
+
+def test_cached_catalogue_changes_as_soon_as_an_upload_commits(runtime):
+    client,store,_=runtime
+    before=client.get('/entities')
+    assert before.status_code==200 and client.get('/entities').content==before.content  # served from cache
+    assert 'CACHE_PROBE' not in {e['entity_id'] for e in before.json()['entities']}
+    frame=observations().iloc[[0]].copy()
+    frame['entity_id']='CACHE_PROBE'
+    assert upload(runtime,frame)['status']=='SUCCEEDED'
+    assert 'CACHE_PROBE' in {e['entity_id'] for e in client.get('/entities').json()['entities']}
+
+
+def test_catalogue_is_served_gzip_when_accepted(runtime):
+    import gzip as gz
+    client,_,_=runtime
+    plain=client.get('/entities',headers={'Accept-Encoding':'identity'})
+    packed=client.get('/entities',headers={'Accept-Encoding':'gzip'})
+    assert packed.headers['content-encoding']=='gzip' and 'Accept-Encoding' in packed.headers['vary']
+    assert packed.json()==plain.json()  # the client decodes transparently
+    assert int(packed.headers['content-length'])<len(plain.content)/3
+    assert 'content-encoding' not in plain.headers

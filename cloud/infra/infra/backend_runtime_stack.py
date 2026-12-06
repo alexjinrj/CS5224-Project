@@ -64,12 +64,15 @@ class BackendRuntimeStack(Stack):
         secrets = {
             "SPIP_PUBLIC_DB_CREDENTIALS": ecs.Secret.from_secrets_manager(public_secret),
         }
-        self.api_task = ecs.FargateTaskDefinition(self, "ApiTask", cpu=256, memory_limit_mib=512)
+        self.api_task = ecs.FargateTaskDefinition(self, "ApiTask", cpu=config.api_cpu, memory_limit_mib=config.api_memory_mib)
         self.worker_task = ecs.FargateTaskDefinition(self, "WorkerTask", cpu=config.worker_cpu, memory_limit_mib=config.worker_memory_mib)
         import re
         for name, task, image, command in [
             ("api", self.api_task, config.api_image,
-             ["python", "-m", "uvicorn", "spip.api:app", "--host", "0.0.0.0", "--port", "8000"]),
+             # Keep-alive outlives the ALB's 60 s idle timeout, so the balancer never
+             # reuses a connection uvicorn has already closed (a classic source of 502s).
+             ["python", "-m", "uvicorn", "spip.api:app", "--host", "0.0.0.0", "--port", "8000",
+              "--timeout-keep-alive", "75"]),
             ("worker", self.worker_task, config.worker_image, list(config.worker_command)),
         ]:
             group = logs.LogGroup(self, f"{name}Log", encryption_key=key,
@@ -81,6 +84,8 @@ class BackendRuntimeStack(Stack):
                 self, f"{name}ImageRepository", repository_name=repository,
                 repository_arn=f"arn:{self.partition}:ecr:{region}:{account}:repository/{repository}")
             container_environment = dict(environment)
+            container_environment["SPIP_DB_POOL_SIZE"] = str(
+                config.api_db_pool_size if name == "api" else config.worker_db_pool_size)
             if name == "worker" and config.persist_uploads:
                 container_environment["SPIP_PERSIST_UPLOADS"] = "1"
             container = task.add_container(
@@ -147,9 +152,12 @@ class BackendRuntimeStack(Stack):
         listener = balancer.add_listener("Http", port=80, open=False)
         target_group = listener.add_targets("Api", port=8000, targets=[api_service],
                              deregistration_delay=Duration.seconds(30),
-                             health_check=elb.HealthCheck(path="/health", interval=Duration.seconds(15), healthy_threshold_count=2))
+                             health_check=elb.HealthCheck(path="/health", interval=Duration.seconds(15), healthy_threshold_count=2,
+                                 # A CPU-saturated task still answers, only slowly: tolerate ~75 s so
+                                 # autoscaling can add capacity instead of ECS killing the only task.
+                                 unhealthy_threshold_count=5, timeout=Duration.seconds(10)))
         if config.autoscaling_enabled:
-            api_capacity = api_service.auto_scale_task_count(min_capacity=1, max_capacity=config.api_max_tasks)
+            api_capacity = api_service.auto_scale_task_count(min_capacity=config.api_min_tasks, max_capacity=config.api_max_tasks)
             api_capacity.scale_on_request_count("Requests", target_group=target_group,
                 requests_per_target=config.api_requests_per_target,
                 scale_out_cooldown=Duration.seconds(60), scale_in_cooldown=Duration.minutes(2))
