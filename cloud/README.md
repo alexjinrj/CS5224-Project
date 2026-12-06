@@ -1,5 +1,12 @@
 # AWS 部署与运维
 
+> **English summary.** How the SPIP cloud deployment is built, deployed and operated. It covers the CDK stacks
+> (CloudFront/S3, Cognito, API Gateway → VPC Link → ALB → Fargate API/Worker, SQS, RDS PostgreSQL), the cloud
+> acceptance results from 2026-12-05 and the stress test and tuning from 2026-12-06. It also documents release
+> steps for statistics changes, data retention and tenant erasure, and the local checks. Account-specific values
+> are placeholders. An English digest of the acceptance and stress-test tables is in the
+> [top-level README](../README.md#verification). The full original text follows in Chinese.
+
 本项目沿用课程 Final Report 架构。2026-12-05 已迁移新数据管线并通过云端验收。
 入口：`<CLOUDFRONT_URL>`（演示地址可应要求提供；使用现有 Cognito 账号登录）。
 账号 `<AWS_ACCOUNT_ID>`，区域 `ap-southeast-1`，本机 profile `sandbox`。

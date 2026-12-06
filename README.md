@@ -1,192 +1,146 @@
-# SPIP
+# SPIP: building ESG benchmarking as a multi-tenant SaaS
 
-建筑 ESG 数据分析工具：统一指标与单位、选择同类建筑、计算基准并标出表现或披露缺口。
+SPIP harmonises building energy and carbon data, picks a rule-based peer group for each property,
+and flags performance and disclosure gaps. Each tenant uploads private data that is benchmarked
+against a public baseline (12,769 public observations in the cloud, including retained historical demo rows) without ever being visible to other tenants.
 
-当前同时支持本地 SQLite 与云端 PostgreSQL。云端沿用课程 Final Report 的
-CloudFront / API Gateway / ECS Fargate / SQS / RDS 架构。
-云端演示地址可应要求提供（Cognito 登录）。
-部署操作与实际验收状态见 [cloud/README.md](cloud/README.md)。
+> Forked from a 5-person course project (CS5224, NUS); everything after 2026-11-11 is my own work.
+> See [Project history & my role](#project-history--my-role).
+> 中文说明：[README.zh-CN.md](README.zh-CN.md)
 
-## 当前架构
-
-更新于 **2026-12-05**。用户只需上传一次，然后去 Dashboard 查看；没有单独的 Run analysis 操作。
-
-```text
-上传 CSV（可选列映射）
-  → POST /imports：保存原文和待派发任务，立即返回 202
-  → API / Worker 的可靠派发器仅将各租户队首发到 AWS SQS
-  → 独立 spip-worker：校验、单位换算、更新 observation 和分组统计
-  → 同一 SQL 事务发布数据、统计及任务完成状态
-  → Dashboard / Comparison 自动刷新；处理中保留旧结果并显示“更新中”
-
-查看结果
-  → GET /entities：SQL 目录查询
-  → GET /analysis/{entity_id}：读取该物业及父项证据、对应同类组统计
-  → 轻量组装指标、benchmark 和 gap；不再读取全库或运行全量分析
-```
-
-Worker 保留本批清洗数据，仅查询被替换的旧记录与相关计量组。均值维护 count / sum；
-精确中位数维护有序索引中的中间位置，增删时移动游标；排名保留原来的严格比较和并列规则。
-本地公共统计在 Worker 首次运行时构建并持久化；租户仅复制被私有数据改变的同类组，其他组复用公共索引。
-缺失、Combined、边界不兼容的记录不贡献统计；同一计量组不重复计数，peer 统计排除目标自身。
-
-数据库为 `data/local/spip.sqlite3`：
-
-| 表 | 用途 |
-|---|---|
-| `observation` | 标准化观测及原值、来源、计量边界 |
-| `upload_job` | 上传原文、SQS outbox、幂等键、状态、租约、处理摘要；完成后原文移至 data_import |
-| `data_import` | 已导入的 CSV 原文与摘要 |
-| `cohort_value`、`cohort_stats` | 同类组有序成员、计数、总和、中位游标及邻近值 |
-| `state`、`cohort_meta` | 数据版本、公共种子及统计配置指纹 |
-| `analysis_job` | 仅保留历史报告读取，不再创建手动分析任务 |
-
-观测和统计一起提交，失败不产生部分更新；重复 SQS 投递不会重复入库。
-同租户上传按服务端接收顺序应用，避免队列乱序使旧文件覆盖新修正。
-等待前序不消耗处理重试；未领取投递和过期租约可自动恢复，DLQ 先与 SQL 对账再清理。
-当前数据版本用于一致性读取，不支持重建历史观测快照。
-
-### 云端：沿用 Final Report 架构
+## Architecture
 
 ```text
-浏览器 → CloudFront → S3 前端
-                  → API Gateway JWT → VPC Link → 内部 ALB → Fargate API
-浏览器 → 预签名 PUT → S3 原始 CSV（固定 VersionId）
-       → POST /imports/s3 → SQL outbox → 专用 SQS → Fargate Worker
-API / Worker → 私有 RDS：spip_tenant，一个 database 内的 baseline / tenant / runtime schema
+Browser → CloudFront → S3 (frontend)
+                    → API Gateway (JWT authoriser) → VPC Link → internal ALB → Fargate API
+Browser → presigned PUT → S3 raw CSV (pinned VersionId)
+        → POST /imports/s3 → SQL outbox → dedicated SQS queue → Fargate Worker
+API / Worker → private RDS PostgreSQL: one database, baseline / tenant / runtime schemas
 ```
 
-Cognito 登录后，API 根据数据库 membership 确定租户。API 与 Worker 分别使用 IAM task role
-和数据库账号 `spip_api` / `spip_worker`，均无表所有权或 BYPASSRLS；私有观测、统计和任务强制 RLS。
-Worker 是可信后台，能够设置不同租户上下文；RLS 不防御它主动冒用其他租户。
-旧 `spip_public` 数据库及旧表保留，新运行流程不跨库拼接报告。
+Upload once, then read the dashboard. The API never parses or computes; the Worker validates,
+converts units, and commits observations, incremental peer statistics (count / sum / exact-median
+cursor) and the job's completion in **one SQL transaction**. Reports read a consistent snapshot.
+Code map and data flow: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · API: [docs/API.md](docs/API.md) ·
+data rules: [docs/DATA.md](docs/DATA.md) · operations: [cloud/README.md](cloud/README.md).
 
-报告使用 PostgreSQL 一致快照；观测、增量统计及任务完成状态同事务提交。
-同租户写入串行，不同租户可并行；任务行锁、数据库时钟租约和 token 防止过期 Worker 提交。
-公共基准与统计由独立运维任务一次事务发布，Worker 只验证版本，不会自动重建云端统计。
-更新统计算法或种子须按 [版本发布步骤](cloud/README.md) 停写切换。
+## Security & isolation
 
-本地仍使用 multipart + SQLite。云端浏览器自动完成 S3 直传和任务提交，用户只点一次上传。
-本地与云端分别使用独立队列，不能共用；文件仍限制为 10 MiB。
+- **Identity:** Cognito access tokens, verified at API Gateway and again in the API (JWKS, exact issuer).
+- **Tenant from the database, not the token:** the tenant comes from a server-side `tenant_membership`
+  lookup on the token's `sub`. Cognito groups and any `tenant_id` in a request or CSV are not trusted.
+  Memberships are bound by an operator task.
+- **Least privilege:** the API and Worker have separate IAM task roles and separate database roles
+  (`spip_api`, `spip_worker`). Neither owns tables or has `BYPASSRLS`; the API cannot write observations.
+  S3 access is limited to `Get`/`Put` on `tenants/*/uploads/*`, with no bucket listing.
+- **Forced row-level security** on private observations, statistics and jobs (`FORCE ROW LEVEL SECURITY`
+  in [migrations/006_runtime.sql](migrations/006_runtime.sql)). The Worker is a trusted back end that can
+  set any tenant context, so RLS does not defend against a compromised Worker.
+- **cdk-nag** (`AwsSolutionsChecks`) runs on every synth. All 27 suppressions carry a written reason.
+- **Data lifecycle:** raw CSVs under `tenants/` expire after `upload_retention_days` (default 30, min 7).
+  Non-current versions and incomplete multipart uploads are removed after 1 day. A `TenantErasure` task
+  deletes one tenant's rows in a single transaction, then every S3 object version
+  ([cloud/README.md](cloud/README.md#数据保留与租户删除)).
 
-## 开发进度
+## Reliability
 
-| 状态 | 内容 |
+- **Per-tenant head-of-line dispatch:** only each tenant's oldest unfinished job is sent to SQS, so
+  uploads apply in server-received order. Different tenants run in parallel.
+- **Delivery generations:** each dispatch reserves a token with a 300 s deadline before sending.
+  A late or duplicate message from an older generation cannot claim the job.
+- **Database-clock leases with fencing tokens:** a 900 s lease, renewed every 30 s. An expired Worker
+  cannot commit. Processing attempts are counted in SQL, not by SQS receive counts.
+- **DLQ reconciliation:** SQL recovery is committed before a DLQ message is deleted. Live, unknown and
+  malformed records are kept.
+- **Crash-injection recovery** was verified in the cloud: see the table below.
+
+## Verification
+
+Cloud acceptance (2026-12-05), from [cloud/README.md](cloud/README.md#本轮验收):
+
+| Check | Result |
 |---|---|
-| 已完成 | 整理目录职责、归档旧文档；Python 使用 uv 和 `src/spip` 包结构 |
-| 已完成 | Dashboard 移除重复指标卡与 benchmarking 区块，保留 Overview / Gap Analysis，折叠缺失数据 |
-| 已完成 | 分析引擎直接接收 DataFrame，移除计算边界的临时 CSV 中转 |
-| 已完成 | 一次上传自动排队处理；支持新 property、多年份、幂等与重复更新，文件内容错误通过异步状态报告 |
-| 已完成 | Combined / 汇总边界复核；原值、来源和母项未知状态贯穿清洗、SQL 与页面，防止混入错误 benchmark |
-| 已完成 | 独立 SQS Worker；观测与精确增量统计原子提交，页面保留旧结果并自动刷新 |
-| 已完成 | 队首派发、投递代次、过期租约恢复和 DLQ 对账，避免等待任务耗尽 SQS 接收次数后永久排队 |
-| 待验证 | 使用实际业务 CSV 进行用户试用，继续核对数据口径、单位和同类选择结果 |
-| 已实现 | PostgreSQL 单库事务、独立角色/RLS、版本固定的 S3 直传、专用云端队列及 ECS 接线 |
+| Edge and auth | CloudFront home / health 200; unauthenticated business requests 401; real Cognito token upload and report via CloudFront |
+| Correctness and isolation | Two user samples processed automatically, 2025 EUI 145 / 260; idempotency, async errors and cross-tenant job / object / report isolation pass |
+| Database roles | RLS, public read-only and "API cannot write observations" checked with the real API / Worker task roles and DB credentials |
+| DLQ | A duplicate message for a completed job was reconciled by the Worker without re-running the job |
+| Crash injection (exit code 17) | Same tenant's next job waits, other tenants continue; lease expiry recovers; after the S3 object is overwritten, the original VersionId is still processed |
+| 5,000 observations / 979,084 bytes | Confirm 0.31 s; including direct upload about 1.00 s; end to end about 10.5 s |
+| Reads | 36 report reads at concurrency 6, no errors, p95 about 3.0 s; two tenants × 5,000 rows in parallel with overlapping RUNNING |
 
-当前离线验证（2026-12-06）：后端 **220 项**、前端 **32 项**、CDK **49 项**测试通过；前端 lint / build、
-真实本地 PostgreSQL 的迁移与运行时集成测试通过。云端验收与延迟记录见 [测试指南](tests/README.md)。
-2026-12-05 已在 RDS 应用迁移 005 / 006，并发布 12,769 条公共观测（含保留的历史 demo 观测）；
-旧数据库、私有数据和历史日志保留。新版服务已部署；真实云端上传、隔离、崩溃恢复和双 Worker 验收通过，详见 [云端记录](cloud/README.md)。
+Stress test and tuning (2026-12-06), full path CloudFront → API Gateway, 4 temporary tenants,
+from [cloud/README.md](cloud/README.md#压力测试与调优2026-12-06):
 
-数据口径复核见 [DATA.md](docs/DATA.md#combined-与计量边界)，逐条问题见
-[`measurement_boundary_audit.csv`](data/cleaned/measurement_boundary_audit.csv)。
-Mandarin Oriental 的母项在公开源表中未标明，当前明确保留为未知；Marina Square 的现有数值保留但暂停参与 benchmark。
+| Scenario | Before (1 × 0.25 vCPU) | After |
+|---|---|---|
+| `/entities`, concurrency 20 | about 2.4 req/s, p95 10.7 s | 15.4 req/s, p95 2.0 s |
+| `/entities`, concurrency 80 | 159/640 failed (pool exhaustion 500, task replacement 502, timeouts) | 0 failed, 14.9 req/s, p95 8.2 s |
+| `/analysis`, concurrency 80 | 50/640 failed | 0 failed, 13.8 req/s, p95 12.4 s |
+| Upload 1k / 10k / 33k rows (33k = 10 MiB) | 14 / 31 / 108 s | 6 / 15 / 52 s |
+| 34k rows (over 10 MiB) | S3 accepted any size; rejected only at confirm | 413 at presign; presigned URL bound to Content-Length |
 
-## 本地运行
+Fixes: a bounded per-process DB connection pool (503 on timeout), report caching keyed by data
+revision with single-flight loading, a gzip catalogue, batched boundary queries, and resized API
+(0.5 vCPU / 1 GB) and Worker (1 vCPU / 2 GB) tasks with retuned scaling and health checks.
 
-需要 uv、Node.js 22.12+、有效 AWS 凭据和一个专用的 **Standard SQS 队列**。
-Python 固定为 3.12，由 uv 管理。两个 Python 终端使用相同的队列和 SQLite 路径：
+**Limits.** These are small-scale measurements on the real deployment. They exclude interactive
+browser-login acceptance and **do not represent maximum capacity**. Worker scale-out on queue backlog takes
+about 90 s, so four tenants each uploading 10k rows were still processed serially by one Worker
+(queued 1–54 s, last end-to-end 76 s). RDS `db.t4g.micro` CPU credits reached 0 during the test.
+Connection budget: API 3 × 8 + Worker 4 × 4 = 40.
 
-```bash
-export AWS_PROFILE=sandbox
-export AWS_REGION=ap-southeast-1
-export SPIP_IMPORT_QUEUE_URL='你的专用 SQS 队列 URL'
-export SPIP_IMPORT_DLQ_URL='对应的失败队列 URL'
-export SPIP_LOCAL_DATABASE=data/local/spip.sqlite3
-```
+## Run locally
 
-这台电脑已生成忽略 Git 的 `.env.sqs`，API 和 Worker 两个终端在仓库根目录各执行一次
-`source .env.sqs` 即可加载真实队列、AWS profile 和同一个 SQLite 路径；配置中没有密钥。
-
-API 终端：
+Requires uv, Node.js 22.12+, and, for uploads, a dedicated Standard SQS queue (local and cloud queues
+must differ). Without a queue, reads work and uploads return 503 rather than running in-process.
 
 ```bash
 uv sync --locked
-uv run spip --reload
+uv run spip                 # API on http://localhost:8000 (docs at /docs)
+export SPIP_IMPORT_QUEUE_URL=... SPIP_IMPORT_DLQ_URL=...   # in both API and Worker shells
+uv run spip-worker          # separate process; polls SQS, writes data/local/spip.sqlite3
+cd frontend && cp .env.example .env.local && npm ci && npm run dev   # http://localhost:5173, demo login
 ```
 
-Worker 终端（先设置上面相同的变量）：
+Full walkthrough (sample uploads, expected EUI 145 / 260): [README.zh-CN.md](README.zh-CN.md#本地运行).
+
+## Checks
 
 ```bash
-uv run spip-worker
-```
-
-Worker 启动时准备公共统计，然后从 AWS SQS 长轮询任务。不启动 Worker 时，上传会保留在队列中，
-页面显示更新中，已有结果仍可查看。未配置队列时上传明确返回 503，**不会退回 API 进程内执行**。
-本地 API 与 Worker 必须访问同一个 SQLite 文件；不能把这个文件当作 ECS 跨主机数据库。
-更新代码后重启 API 和全部 Worker，避免新旧版本混跑。配置 DLQ 后 Worker 会自动对账；
-也可执行 `uv run spip-worker --reconcile-dlq` 仅对账一批后退出。未配置 DLQ 时，SQL 超时恢复仍可重新派发失联任务。
-
-前端终端：
-
-```bash
-cd frontend
-cp .env.example .env.local
-npm ci
-npm run dev
-```
-
-打开 <http://localhost:5173>；API 文档在 <http://localhost:8000/docs>。
-首次启动会将公共 CSV 装入 `data/local/spip.sqlite3`，之后读写 SQLite；前端 demo 模式跳过登录。
-若终端仍有旧的 `SPIP_*` 云端环境变量，请先清除数据库、JWT、S3 和队列配置。
-
-在 **Upload Data** 页面：
-
-1. 选择 CSV，必要时点 **Map CSV columns**，再点 **Upload data**。
-2. 页面立即返回 Dashboard，并显示更新中；可继续浏览，不用手动启动分析。
-3. Worker 完成后自动刷新 property / 年份并选中本次上传的物业；失败会显示可检查的文件错误。
-4. 依次上传 [`tower_a.csv`](tests/user/data/tower_a.csv)、[`tower_b.csv`](tests/user/data/tower_b.csv)，
-   再在 Comparison 选择 A/B、2025 年；EUI 应为 **145 / 260 kWh/m²/yr**。
-
-本地默认私有租户为 `LOCAL`；文件中的 `tenant_id` 不决定归属。数据与任务重启后保留。
-上传仍限制为 10 MiB；队列只传 ID，文件内容不放进 SQS 消息。
-本地 SQLite 使用 WAL，读页面不等待排队任务；写事务仍受 SQLite 单写者限制。
-
-## 目录与阅读顺序
-
-| 位置 | 主要职责 |
-|---|---|
-| `frontend/` | React 页面、浏览器登录与请求 |
-| `src/spip/` | Python 应用：HTTP 入口、分析计算、数据访问和任务处理 |
-| `config/` | 指标定义、单位换算与同类选择规则 |
-| `data/` | 原始数据、公共基准与本地数据库 |
-| `migrations/` | PostgreSQL 表、索引与行级隔离规则的版本记录 |
-| `tests/` | `functional/` 功能测试与固定输入；`user/` 用户试用数据、压力测试及历史记录 |
-| `pyproject.toml`、`uv.lock` | Python 依赖、命令入口与可复现版本 |
-| `cloud/` | AWS 资源声明、镜像构建、部署、运维及相应测试 |
-
-日常只需按需阅读这三份文档：
-
-1. [架构与文件对应](docs/ARCHITECTURE.md)：先看哪些文件、请求如何流转。
-2. [API 与输入输出](docs/API.md)：改接口或分析逻辑时查阅。
-3. [数据与规则](docs/DATA.md)：改数据、指标或同类规则时查阅。
-
-旧设计、交接记录和课程报告保存在 [`docs/archive/`](docs/archive/README.md)，不作为当前使用说明。
-此前生成的 `output/repo-guide/` 是重构前的导览快照；当前目录以本 README 为准。
-
-## 检查
-
-```bash
-uv run pytest -q
+uv run pytest -q                                              # backend + cloud tooling: 220 passed
 uv run python tests/functional/smoke.py
-cd frontend
-npm run lint
-npm test
-npm run build
+uv run --locked --project cloud/infra pytest -q cloud/infra/tests   # CDK: 49 passed
+bash cloud/scripts/test_backend_postgres.sh                   # Docker PostgreSQL + TLS: 12 passed
+cd frontend && npm ci && npm run lint && npm test && npm run build   # frontend: 32 passed
 ```
 
-后端测试包含 `cloud/tests/` 的离线工具测试，不需要 AWS 凭据。
-两类测试的职责、试用步骤和压力测试命令统一放在 [tests/README.md](tests/README.md)。
-后端启动后，用 `uv run spip-check-api --allow-auth-off` 检查实际接口。
-需要重建公共 CSV 时，用 `uv run spip-prepare-data`；平时直接读取已保存的基准即可。
-修改云端模块时，额外检查项见 [cloud/README.md](cloud/README.md)。
+Counts are from a full run on 2026-12-06. None of these checks need AWS credentials. The PostgreSQL
+script starts a throwaway container and never connects to RDS. Test roles and stress commands:
+[tests/README.md](tests/README.md).
+
+## Project history & my role
+
+**Course project (team of 5, until 2026-11-11).** SPIP began as a CS5224 group project in
+[sctham26/CS5224-Project](https://github.com/sctham26/CS5224-Project). My fork point is `07d9d3a`
+(Merge pull request #5). I was responsible for designing and implementing the cloud architecture, with a focus on:
+
+- **Load balancing and scaling:** the API Gateway → VPC Link → internal ALB entry path, and bounded,
+  independent autoscaling of the ECS API and queue Worker services.
+- **Authentication and authorisation:** the Cognito user pool and frontend login, JWT authorisers on the
+  API Gateway routes, operator-provisioned tenant memberships (tenants come from the database, not from
+  Cognito groups), and the application-role model.
+
+The upstream README's ownership table lists me against `infra/`, `backend_cloud/`, `scripts/`, CI/CD
+and frontend auth, shared with one teammate for the cloud directories. The archived design notes for this phase are
+[AUTH_CONTRACT](docs/archive/AUTH_CONTRACT.md), [APPLICATION_ROLES](docs/archive/APPLICATION_ROLES.md),
+[AUTOSCALING](docs/archive/AUTOSCALING.md), [CLOUD_HANDOFF](docs/archive/CLOUD_HANDOFF.md) and
+[DEPLOYMENT_PLAN](docs/archive/DEPLOYMENT_PLAN.md).
+
+**Independent continuation (since the fork).** Every commit in `git log 07d9d3a..HEAD` is mine:
+
+| Commit | Work |
+|---|---|
+| `d7419fd` | Restructured the repository (`src/spip` package with uv, `cloud/` for infra / runtime / scripts) and archived the course documents |
+| `418912d` | New data pipeline with measurement-boundary checks; exact incremental peer statistics; standalone SQS Worker with head-of-line dispatch, delivery generations, leases and DLQ reconciliation; PostgreSQL single-database runtime with separate roles and forced RLS (migrations 005 / 006); S3 direct upload with pinned VersionId; tenant erasure and S3 lifecycle; cloud redeploy and acceptance |
+| `2c5293e` | Cloud stress test and tuning: DB connection pool, revision-keyed report cache with single-flight, gzip catalogue, batched imports, size-bound presign, ECS sizing and scaling |
+| `e726113` | Fixed a start-up race when several processes open the same local SQLite file |

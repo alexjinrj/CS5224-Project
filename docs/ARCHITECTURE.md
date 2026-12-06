@@ -1,6 +1,13 @@
 # 架构与文件对应
 
-本地启动方法见 [README](../README.md)。这里描述代码实现，不代表线上部署状态。
+> **English summary.** This document maps the code to the data flow. Uploads are stored first, then
+> per-tenant head-of-line jobs go to SQS. A separate Worker validates and converts units, then commits
+> observations, incremental peer statistics and job completion in one transaction. Reports are light
+> projections over a consistent snapshot. It explains the delivery-generation and lease rules, which file
+> owns which responsibility, and how the PostgreSQL/S3 runtime differs from local SQLite. Overview in English:
+> [README](../README.md#architecture). The full original text follows in Chinese.
+
+本地启动方法见 [README](../README.zh-CN.md)。这里描述代码实现，不代表线上部署状态。
 
 ## 本地数据流
 

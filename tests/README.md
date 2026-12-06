@@ -35,7 +35,7 @@ npm run build --prefix frontend
 
 ## 2. 用户测试
 
-按根目录 [README](../README.md#本地运行) 配置有效 AWS 凭据和专用 Standard SQS 队列，启动 API、独立 Worker、前端，然后依次上传：
+按根目录 [README](../README.zh-CN.md#本地运行) 配置有效 AWS 凭据和专用 Standard SQS 队列，启动 API、独立 Worker、前端，然后依次上传：
 
 - [tower_a.csv](user/data/tower_a.csv)：`User Test Tower A`，能耗较低、2025 年有所改善。
 - [tower_b.csv](user/data/tower_b.csv)：`User Test Tower B`，能耗较高、2025 年有所上升，并故意留一个缺失指标。
