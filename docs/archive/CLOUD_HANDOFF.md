@@ -20,7 +20,7 @@ Prepared 2026-10-23 for the SPIP team. Source branch: `cloud-config`; PR target:
 
 | Component | Implemented | Verification / deployment |
 | --- | --- | --- |
-| Frontend hosting | Python CDK: private versioned S3, CloudFront OAC/HTTPS/SPA routing | Deployed in account `825990809862`, `ap-southeast-1`; website below |
+| Frontend hosting | Python CDK: private versioned S3, CloudFront OAC/HTTPS/SPA routing | Deployed in account `<AWS_ACCOUNT_ID>`, `ap-southeast-1`; website below |
 | Frontend CI/CD | GitHub Actions lint/build/checks, scoped GitHub OIDC role, upload/invalidation/release verification | Successful release of `7a814f2`: [Actions evidence](https://github.com/sctham26/CS5224-Project/actions/runs/39814724648) |
 | Data foundation | Private PostgreSQL, public/tenant S3 buckets, SQS/DLQ, network boundaries, secrets and logs | CDK templates implemented; **not deployed** |
 | Database bootstrap | Two logical DBs, separate restricted app/import/migration roles, schema namespace and grants | Utility implemented; must be run explicitly after foundation deployment; no business tables |
@@ -28,7 +28,7 @@ Prepared 2026-10-23 for the SPIP team. Source branch: `cloud-config`; PR target:
 | Application/cloud bridge | Secret-to-DSN entrypoint, runtime environment and proposed upload/job contract | Available for backend adoption; does not implement storage access or business processing |
 | Authentication and tenant isolation | JWT configuration hooks, restricted DB roles and private network | Cognito/login, membership resolution, business RLS and end-to-end isolation still required |
 
-Development website: [SPIP frontend](https://d10rc41o4pb0h.cloudfront.net). Rendering and static delivery work; analytics/upload/login are not a completed cloud user journey.
+Development website: `<CLOUDFRONT_URL>` (available on request). Rendering and static delivery work; analytics/upload/login are not a completed cloud user journey.
 
 The two PostgreSQL databases are `spip_public` and `spip_tenant` **inside one RDS instance**. “Public” means shared application data, not anonymous network access. Tenant A/B isolation still needs backend ownership checks and row policies inside the tenant database.
 

@@ -427,7 +427,7 @@ Both collaborators need their own Git setup and authorised AWS login. Python 3.1
 
 GitHub does not share uncommitted files or local environment variables. Do not share AWS passwords or session credentials as a handover method.
 
-The previously observed sandbox account is `825990809862`, labelled `NUS ISB Account 31`. This is team-provided context, not a fresh AWS identity check. Account exclusivity, authorised members, usable regions, service permissions, remaining budget, and lease expiry still require verification. The NUS guide prohibits GPU instances and does not document how to list all account members.
+The previously observed sandbox account is `<AWS_ACCOUNT_ID>`, labelled `NUS ISB Account 31`. This is team-provided context, not a fresh AWS identity check. Account exclusivity, authorised members, usable regions, service permissions, remaining budget, and lease expiry still require verification. The NUS guide prohibits GPU instances and does not document how to list all account members.
 
 To avoid conflicting work, agree who is changing each file or shared resource, review changes before integration, and record any AWS change with its purpose and configuration. Provisioning, changing, or deleting shared resources requires understanding its concrete effect and cost first.
 

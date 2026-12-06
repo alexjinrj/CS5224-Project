@@ -46,7 +46,7 @@ The worker command is `python src/worker.py`. Its DB lease is 840 seconds, versu
 
 `infra/backend.sandbox.json` selects **single-AZ** private RDS for this development deployment; the general template still defaults to Multi-AZ. It also starts one API and one worker task. RDS, ALB, Fargate, public IPv4, storage, KMS and Secrets Manager incur ongoing charges.
 
-Run from the repository root with Python 3.12 through uv where needed. Verify the sandbox principal/account `825990809862` and region `ap-southeast-1` first.
+Run from the repository root with Python 3.12 through uv where needed. Verify the sandbox principal/account `<AWS_ACCOUNT_ID>` and region `ap-southeast-1` first.
 
 1. Deploy `BackendDataStack` using the reviewed sandbox config and save `infra/backend-outputs.json`.
 2. Build/push the backend snapshot using `scripts/build_backend_image.py --ref <commit> --repository <ECR URI>`; run it with `uv run --project backend_cloud --locked python`. The script saves public image provenance in ignored `infra/backend-image.json`. Put its digest URI into both image fields of the sandbox config.
@@ -119,8 +119,8 @@ Local tests cover API prefix removal, preserving Authorization/query/method, unc
 ## Confirmed sandbox deployment — 2026-10-25
 
 - `BackendDataStack`, `BackendOperationsStack`, `BackendRuntimeStack` deployed; `InfraStack` updated and CloudFront reports `Deployed`. Cognito uses the existing pool/client without recreating accounts.
-- Gateway endpoint: `https://d7n96omm4j.execute-api.ap-southeast-1.amazonaws.com`. Browser API base remains `https://d10rc41o4pb0h.cloudfront.net/api`.
-- Image: `825990809862.dkr.ecr.ap-southeast-1.amazonaws.com/spip-backend@sha256:56bdc19a2258e2151bf65d414e279878d5c3a924f63a982c0ca4bde6b76892f2`; backend `27cc9fb`, cloud-support hash `3656d9c835efcd1784bc93a1900dd1f8b2791deafc28efb223a3567afc4e56b8`.
+- Gateway endpoint: `https://<API_GATEWAY_ID>.execute-api.ap-southeast-1.amazonaws.com`. Browser API base remains `<CLOUDFRONT_URL>/api`.
+- Image: `<AWS_ACCOUNT_ID>.dkr.ecr.ap-southeast-1.amazonaws.com/spip-backend@sha256:56bdc19a2258e2151bf65d414e279878d5c3a924f63a982c0ca4bde6b76892f2`; backend `27cc9fb`, cloud-support hash `3656d9c835efcd1784bc93a1900dd1f8b2791deafc28efb223a3567afc4e56b8`.
 - Database bootstrap, migration task, baseline dry run and baseline import exited zero. Logs confirm all four migrations and 12,767 upserted observations. A separate task using the actual application credentials confirmed the public row count, no public INSERT privilege, no tenant BYPASSRLS/table ownership, forced RLS on both tenant business tables, and no membership UPDATE privilege.
 - API and worker services each have desired=1, running=1, pending=0. The database is PostgreSQL 18.6, single-AZ and not publicly accessible.
 - Direct gateway and CloudFront `GET /health` / `GET /api/health` returned `200 {"status":"ok"}`. Protected `/entities` and `/api/entities` returned 401 with no token and with a deliberately invalid token. Re-run `python3 scripts/verify_api.py` to verify the public transport/negative-auth checks.
@@ -131,7 +131,7 @@ Local tests cover API prefix removal, preserving Authorization/query/method, unc
 
 The backend team supplied commit `60f12ae44571cbf714510c7ea9d7fecdde83b09b` on `backend-analysis`. Its `S3Uploader` now explicitly selects Signature V4 and virtual-hosted addressing; the previous default could produce SigV2 presigned PUT URLs, which S3 rejects for our KMS-encrypted tenant bucket. The change adds a regression test and a backend-owned PowerShell E2E script. No application source was edited in `cloud-config`.
 
-- Release image: `825990809862.dkr.ecr.ap-southeast-1.amazonaws.com/spip-backend@sha256:b901b235279230cf21e90d670a12d67fd7d817255909fd9173dc33543e8335f6`; cloud-support hash remains `3656d9c835efcd1784bc93a1900dd1f8b2791deafc28efb223a3567afc4e56b8`.
+- Release image: `<AWS_ACCOUNT_ID>.dkr.ecr.ap-southeast-1.amazonaws.com/spip-backend@sha256:b901b235279230cf21e90d670a12d67fd7d817255909fd9173dc33543e8335f6`; cloud-support hash remains `3656d9c835efcd1784bc93a1900dd1f8b2791deafc28efb223a3567afc4e56b8`.
 - `infra/backend.sandbox.json` pins this digest for API/worker. Operator task definitions use the same image. Backend CI now checks migrations from the same backend source commit.
 - All 106 backend tests passed inside the rebuilt Linux image (test code and fixture data mounted read-only); all 21 infrastructure tests passed. The CDK change set showed only image/task-definition updates and service task references. No SQL migration or baseline reimport is needed for this source change, and no membership update is part of this release.
 - Rollback: restore the previous API/worker digest recorded in the initial deployment section, review the CDK diff with full runtime/operations context, and redeploy the affected stacks. Do not re-bootstrap the database to roll back an image.
@@ -141,10 +141,10 @@ The backend team supplied commit `60f12ae44571cbf714510c7ea9d7fecdde83b09b` on `
 
 Backend commit `e8a9f65d377bf6d5b1ac59f5c58afbfdc63d6971` changes the analysis contract for a disclosed/comparable metric whose peer cohort remains too small after fallback: `benchmark`, `gap_type` and `is_flagged` are all `null`. This means "not benchmarked", rather than the previous misleading `gap_type: "NONE"` / `is_flagged: false`. The backend team added a regression test; frontend owners should render this state as insufficient peer data. No application source was edited in `cloud-config`.
 
-- Release image: `825990809862.dkr.ecr.ap-southeast-1.amazonaws.com/spip-backend@sha256:817e9a4eb9f48cd93d07bcee2601cd19acb4d384eca17833e632d5d339cf1e08`; cloud-support hash remains `3656d9c835efcd1784bc93a1900dd1f8b2791deafc28efb223a3567afc4e56b8`. API, worker and operator task definitions use this immutable image; CI's backend-source pin is the same commit.
+- Release image: `<AWS_ACCOUNT_ID>.dkr.ecr.ap-southeast-1.amazonaws.com/spip-backend@sha256:817e9a4eb9f48cd93d07bcee2601cd19acb4d384eca17833e632d5d339cf1e08`; cloud-support hash remains `3656d9c835efcd1784bc93a1900dd1f8b2791deafc28efb223a3567afc4e56b8`. API, worker and operator task definitions use this immutable image; CI's backend-source pin is the same commit.
 - All 107 backend tests passed inside the rebuilt Linux image with tests/fixtures mounted read-only. No SQL, dependency, route, authentication or membership changes are required by this backend source update.
 - The backend team's pinned README reports successful upload → S3 PUT → queued job → worker result, plus rejection of another tenant's upload key. These are teammate-reported results from the previous release, not a fresh cloud-module E2E run. Private entity isolation and group-based permissions remain separate acceptance items.
-- To roll back this release, restore image `825990809862.dkr.ecr.ap-southeast-1.amazonaws.com/spip-backend@sha256:b901b235279230cf21e90d670a12d67fd7d817255909fd9173dc33543e8335f6` in the sandbox config, review the full-context CDK diff and deploy runtime/operations. No database bootstrap or baseline import is needed.
+- To roll back this release, restore image `<AWS_ACCOUNT_ID>.dkr.ecr.ap-southeast-1.amazonaws.com/spip-backend@sha256:b901b235279230cf21e90d670a12d67fd7d817255909fd9173dc33543e8335f6` in the sandbox config, review the full-context CDK diff and deploy runtime/operations. No database bootstrap or baseline import is needed.
 
 ### Dedicated membership task verification — 2026-11-10
 

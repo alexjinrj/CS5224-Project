@@ -36,7 +36,7 @@ To enable runtime, extend a reviewed config with:
   "jwt_issuer": "https://<your-real-issuer>",
   "jwt_audience": ["<your-client-id>"],
   "authorization_scopes": ["spip/access"],
-  "allowed_origins": ["https://d10rc41o4pb0h.cloudfront.net"]
+  "allowed_origins": ["<CLOUDFRONT_URL>"]
 }
 ```
 
@@ -76,7 +76,7 @@ Secrets Manager generates separate role passwords; bootstrap aligns them with Po
 
 Review cost, target account and security/tenancy prerequisites first. Run from `code/cloud-config` unless a command explicitly changes directory.
 
-1. Verify `aws sts get-caller-identity --profile sandbox` is account `825990809862`; region is `ap-southeast-1`.
+1. Verify `aws sts get-caller-identity --profile sandbox` is account `<AWS_ACCOUNT_ID>`; region is `ap-southeast-1`.
 2. With Docker running, synthesize and review only the data foundation:
 
 ```bash

@@ -16,17 +16,17 @@ Prepared 2026-10-25. Login infrastructure and the browser integration are implem
 
 ## Public configuration and registered URLs
 
-Deployed sandbox account `825990809862`, region `ap-southeast-1`:
+Deployed sandbox account `<AWS_ACCOUNT_ID>`, region `ap-southeast-1`:
 
 | Setting / output | Value |
 | --- | --- |
-| User pool | `ap-southeast-1_frOvkBoAN` |
-| `VITE_AUTH_ISSUER` | `https://cognito-idp.ap-southeast-1.amazonaws.com/ap-southeast-1_frOvkBoAN` |
+| User pool | `<COGNITO_USER_POOL_ID>` |
+| `VITE_AUTH_ISSUER` | `https://cognito-idp.ap-southeast-1.amazonaws.com/<COGNITO_USER_POOL_ID>` |
 | `VITE_AUTH_CLIENT_ID` | `6apgo9j7mard1vbfvlaqekcohc` |
-| `VITE_AUTH_DOMAIN` | `https://spip-825990809862-ap-southeast-1.auth.ap-southeast-1.amazoncognito.com` |
+| `VITE_AUTH_DOMAIN` | `https://spip-<AWS_ACCOUNT_ID>-ap-southeast-1.auth.ap-southeast-1.amazoncognito.com` |
 | API scope | `spip/access` |
-| Hosted callback | `https://d10rc41o4pb0h.cloudfront.net/auth/callback` |
-| Hosted logout destination | `https://d10rc41o4pb0h.cloudfront.net/` |
+| Hosted callback | `<CLOUDFRONT_URL>/auth/callback` |
+| Hosted logout destination | `<CLOUDFRONT_URL>/` |
 | Local callback | `http://localhost:5173/auth/callback` |
 | Local logout destination | `http://localhost:5173/` |
 

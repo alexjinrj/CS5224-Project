@@ -4,7 +4,7 @@
 
 当前同时支持本地 SQLite 与云端 PostgreSQL。云端沿用课程 Final Report 的
 CloudFront / API Gateway / ECS Fargate / SQS / RDS 架构。
-云端入口：<https://d10rc41o4pb0h.cloudfront.net>（Cognito 登录）。
+云端演示地址可应要求提供（Cognito 登录）。
 部署操作与实际验收状态见 [cloud/README.md](cloud/README.md)。
 
 ## 当前架构

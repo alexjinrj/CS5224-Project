@@ -33,7 +33,7 @@ The team's reported frontend test count and pending browser upload test are not 
 
 ## One-time setup
 
-Target: AWS account `825990809862`, region `ap-southeast-1`, profile `sandbox`, stack `InfraStack`. Verify these before provisioning:
+Target: AWS account `<AWS_ACCOUNT_ID>`, region `ap-southeast-1`, profile `sandbox`, stack `InfraStack`. Verify these before provisioning:
 
 ```bash
 aws sso login --profile sandbox
@@ -41,7 +41,7 @@ aws sts get-caller-identity --profile sandbox
 cd infra
 uv sync --locked
 npm ci
-npx cdk bootstrap aws://825990809862/ap-southeast-1 --profile sandbox --termination-protection
+npx cdk bootstrap aws://<AWS_ACCOUNT_ID>/ap-southeast-1 --profile sandbox --termination-protection
 npx cdk diff --profile sandbox
 npx cdk deploy --profile sandbox --outputs-file cdk-outputs.json
 ```
@@ -52,7 +52,7 @@ If the account already has a GitHub OIDC provider, avoid creating a duplicate. S
 
 ```bash
 npx cdk deploy --profile sandbox \
-  -c github_oidc_provider_arn=arn:aws:iam::825990809862:oidc-provider/token.actions.githubusercontent.com \
+  -c github_oidc_provider_arn=arn:aws:iam::<AWS_ACCOUNT_ID>:oidc-provider/token.actions.githubusercontent.com \
   --outputs-file cdk-outputs.json
 ```
 
@@ -121,13 +121,13 @@ Verified on **2026-10-22 (Asia/Singapore)**:
 
 | Item | Observed result |
 | --- | --- |
-| AWS account / region | `825990809862` / `ap-southeast-1` |
+| AWS account / region | `<AWS_ACCOUNT_ID>` / `ap-southeast-1` |
 | CDK bootstrap | `CDKToolkit` created, with termination protection |
 | Frontend stack | `InfraStack` reached `CREATE_COMPLETE` |
-| Website | https://d10rc41o4pb0h.cloudfront.net |
+| Website | `<CLOUDFRONT_URL>` (available on request) |
 | S3 bucket | `infrastack-webbucket12880f5b-raw9utx9tvl3` |
 | CloudFront distribution | `E3QY7X63F4GZGW`, deployed |
-| OIDC publishing role | `arn:aws:iam::825990809862:role/InfraStack-FrontendDeployRoleBA19618F-vZQMAvup1aIE` |
+| OIDC publishing role | `arn:aws:iam::<AWS_ACCOUNT_ID>:role/InfraStack-FrontendDeployRole<SUFFIX>` |
 | Released source | `51936a87f91ddb1eccd30bb254c4d3d35f11a12d` |
 | First automatic run | [39768583082](https://github.com/sctham26/CS5224-Project/actions/runs/39768583082), all three jobs succeeded |
 | Local checks | Frontend lint/build, four infrastructure tests, eight publication/verification tests, strict CDK synthesis, and actionlint passed |

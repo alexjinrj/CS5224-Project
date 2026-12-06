@@ -65,7 +65,7 @@ Alex proposed implementing these components individually before connecting them 
 
 Python CDK (`infra/`, managed by uv) defines private S3, CloudFront OAC, and a scoped GitHub OIDC publishing role. The [workflow](../../cloud/workflows/frontend.yml) builds and checks PRs, and publishes relevant pushes to `cloud-config`/`main` to one development site. See [setup, branch coordination, API limitations, and recovery](FRONTEND_DEPLOYMENT.md).
 
-Development website: https://d10rc41o4pb0h.cloudfront.net. The frontend renders, but analytics requires the separately planned backend integration.
+Development website: `<CLOUDFRONT_URL>` (available on request). The frontend renders, but analytics requires the separately planned backend integration.
 
 ## 7. Proposed backend integration contract
 

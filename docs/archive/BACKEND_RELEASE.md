@@ -54,7 +54,7 @@ The broker's SDK permissions were checked with a local IAM Policy Autopilot base
 
 ```bash
 uvx iam-policy-autopilot@latest generate-policies backend_cloud/release/handler.py \
-  --region ap-southeast-1 --account 825990809862 \
+  --region ap-southeast-1 --account <AWS_ACCOUNT_ID> \
   --service-hints cloudformation ecr --pretty
 ```
 
@@ -62,6 +62,6 @@ The generated baseline includes optional API permissions for role/tag/stack-poli
 
 ### Confirmed automatic release — 2026-10-26
 
-[Automatic release 40351246994](https://github.com/sctham26/CS5224-Project/actions/runs/40351246994) completed successfully using backend source/entrypoint `a54d294` and reusable cloud workflow `4210aa6`. The backend branch changes from the reviewed application source `e8a9f65` are limited to the workflow file. The run passed all 107 backend tests, OIDC authentication, ECR publication, CloudFormation parameter updates, both services' stable task-revision checks, CloudFront health=200 and missing/invalid-token rejection=401. Release image: `825990809862.dkr.ecr.ap-southeast-1.amazonaws.com/spip-backend@sha256:ac2adc770fe03eca156465d1fc762db4c75dcac60f433d07a340ccef9b9b955e`.
+[Automatic release 40351246994](https://github.com/sctham26/CS5224-Project/actions/runs/40351246994) completed successfully using backend source/entrypoint `a54d294` and reusable cloud workflow `4210aa6`. The backend branch changes from the reviewed application source `e8a9f65` are limited to the workflow file. The run passed all 107 backend tests, OIDC authentication, ECR publication, CloudFormation parameter updates, both services' stable task-revision checks, CloudFront health=200 and missing/invalid-token rejection=401. Release image: `<AWS_ACCOUNT_ID>.dkr.ecr.ap-southeast-1.amazonaws.com/spip-backend@sha256:ac2adc770fe03eca156465d1fc762db4c75dcac60f433d07a340ccef9b9b955e`.
 
 The cloud implementation also passed 29 infrastructure tests, 10 script tests, actionlint and push/PR checks. No database migration, membership change or privileged operator image update was performed by this automatic release. Application owners can now publish routine backend changes through the same branch workflow without personal AWS credentials.

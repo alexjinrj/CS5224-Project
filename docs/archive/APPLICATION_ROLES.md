@@ -2,7 +2,7 @@
 
 # Application role assignment (2026-11-08)
 
-Cognito groups were applied and read back in sandbox account 825990809862, region ap-southeast-1, pool ap-southeast-1_frOvkBoAN:
+Cognito groups were applied and read back in sandbox account `<AWS_ACCOUNT_ID>`, region ap-southeast-1, pool `<COGNITO_USER_POOL_ID>`:
 
 | Person | Account | Group |
 |---|---|---|

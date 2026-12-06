@@ -1,8 +1,8 @@
 # AWS 部署与运维
 
 本项目沿用课程 Final Report 架构。2026-12-05 已迁移新数据管线并通过云端验收。
-入口：<https://d10rc41o4pb0h.cloudfront.net>（使用现有 Cognito 账号登录）。
-账号 `825990809862`，区域 `ap-southeast-1`，本机 profile `sandbox`。
+入口：`<CLOUDFRONT_URL>`（演示地址可应要求提供；使用现有 Cognito 账号登录）。
+账号 `<AWS_ACCOUNT_ID>`，区域 `ap-southeast-1`，本机 profile `sandbox`。
 
 ## 架构与资源
 
