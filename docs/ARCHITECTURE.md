@@ -112,7 +112,13 @@ API / Worker 分别使用无所有权、无 BYPASSRLS 的 `spip_api` / `spip_wor
 
 上传：取预签名 → 浏览器直传 S3 → API HEAD 指定版本并校验归属/长度 → SQL 任务 → 202。
 前端取得可见的 `x-amz-version-id`，计算内容摘要；S3 后续覆盖同 key 不会改变已有任务输入。
-API Gateway 只接收小型 JSON，不转发 CSV；应用仍限制 10 MiB，不能据此宣称无限大文件支持。
+API Gateway 只接收小型 JSON，不转发 CSV；应用限制 100 MiB（前后端同一数值），不能据此宣称无限大文件支持。
+Worker 仍整份读入、在一个事务内写完；更大文件需改为流式读取、分块处理（见 [cloud/README.md](../cloud/README.md#大文件上传100-mib)），目前列为后续工作。
+
+受影响统计组的查找（`PostgresStore._affected`）只用普通列：先按 `entity_id` 取上传行的旧版本，
+在 Python 中算出受影响的组，再按 `entity_id` 取组的根记录、按 `parent_entity_id` 取下级记录（迁移 007 的部分索引），
+最后用 `group_key` 精确过滤。RLS 下 PostgreSQL 不会使用 `COALESCE(NULLIF(parent_entity_id,''),entity_id)` 表达式索引，
+旧写法因此每批都要读完租户整个分区。
 本地 `spip-sandbox-imports` 与云端 `spip-sandbox-cloud-imports` 使用不同队列和 DLQ。
 
 ### 统计版本发布

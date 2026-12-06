@@ -236,3 +236,99 @@ def test_pg_frame_cache_is_per_tenant_and_misses_after_an_upload(runtime):
     assert fresh is not first and 'USER_TEST_TOWER_B' in set(fresh.entity_id)
     assert api.load('delta') is other  # another tenant's version did not change
     assert 'USER_TEST_TOWER_B' not in set(other.entity_id)
+
+
+# Existing rows for _affected tests: (entity, year, parent). All asset / EUI, tenant 'gamma'.
+AFFECTED_EXISTING = [
+    ('DEV', 2025, None), ('DEV', 2024, None), ('DEV_A', 2025, 'DEV'), ('DEV_B', 2025, 'DEV'), ('DEV_B', 2024, 'DEV'),
+    ('OLDPARENT', 2025, None), ('MOVER', 2025, 'OLDPARENT'), ('OLD_SIB', 2025, 'OLDPARENT'), ('NEWPARENT', 2025, None),
+    ('SOLO', 2025, None), ('EMPTYP', 2025, ''), ('UNREL', 2025, None), ('UNREL_CHILD', 2025, 'UNREL'),
+]
+# Uploaded rows: update a child, move a child to another parent, update/insert standalone units,
+# override a PUBLIC fixture entity and keep an empty-string parent meaning "no parent".
+AFFECTED_UPLOAD = [('DEV_B', 2025, 'DEV'), ('MOVER', 2025, 'NEWPARENT'), ('SOLO', 2025, None),
+                   ('NEW1', 2025, None), ('P1', 2025, None), ('EMPTYP', 2025, None)]
+
+
+@pytest.fixture
+def affected_tenant(runtime):
+    import psycopg
+    from spip.datastore import FRAME_COLUMNS
+    import pandas as pd
+    store, api, objects, url = runtime
+    insert = (f"INSERT INTO runtime.observation ({','.join(FRAME_COLUMNS)}) VALUES ("
+              + ','.join(['%s'] * len(FRAME_COLUMNS)) + ')')
+    with psycopg.connect(url('tenant_migrator')) as conn:
+        for entity, year, parent in AFFECTED_EXISTING:
+            row = dict.fromkeys(FRAME_COLUMNS)
+            row.update(tenant_id='gamma', entity_id=entity, reporting_scope='asset', reporting_year=year,
+                       metric_code='ENERGY_INTENSITY_EUI', standardised_value=100.0, canonical_unit='kWh/m2/yr',
+                       comparability_status='COMPARABLE', parent_entity_id=parent)
+            conn.execute(insert, [row[c] for c in FRAME_COLUMNS])
+    prepared = pd.DataFrame([dict(tenant_id='gamma', entity_id=e, reporting_scope='asset', reporting_year=y,
+                                  metric_code='ENERGY_INTENSITY_EUI', parent_entity_id=p) for e, y, p in AFFECTED_UPLOAD])
+    yield store, prepared
+    with psycopg.connect(url('tenant_migrator')) as conn:
+        conn.execute("DELETE FROM runtime.observation WHERE tenant_id='gamma'")
+
+
+def _reference_affected(conn, tenant_id, prepared):
+    """The previous expression-based implementation: correct, but unindexable under RLS."""
+    from spip.cohort_store import group_key
+    from spip.datastore import FRAME_COLUMNS
+    from spip.import_baseline import UPSERT_KEY
+    columns = ','.join(FRAME_COLUMNS)
+    identities = list(prepared[['entity_id', 'reporting_scope']].drop_duplicates().itertuples(index=False, name=None))
+    previous = [dict(row) for row in conn.execute(
+        f'SELECT {columns} FROM observation WHERE tenant_id IN (?,?) AND (entity_id,reporting_scope) IN ('
+        + ','.join('(?,?)' for _ in identities) + ')', ('PUBLIC', tenant_id, *[v for p in identities for v in p]))]
+    groups = list({group_key(row) for row in previous + prepared.to_dict('records')})
+    natural = [key for key in UPSERT_KEY if key != 'tenant_id']
+    visible = {}
+    for row in conn.execute(f'SELECT {columns} FROM observation WHERE tenant_id IN (?,?) AND '
+            "(reporting_scope,reporting_year,metric_code,COALESCE(NULLIF(parent_entity_id,''),entity_id)) IN ("
+            + ','.join('(?,?,?,?)' for _ in groups) + ') ORDER BY CASE WHEN tenant_id=? THEN 0 ELSE 1 END',
+            ('PUBLIC', tenant_id, *[v for g in groups for v in g], tenant_id)):
+        visible.setdefault(tuple(row[key] for key in natural), dict(row))
+    return visible.values()
+
+
+def _rows(rows):
+    return sorted(tuple(sorted((k, str(v)) for k, v in row.items())) for row in rows)
+
+
+def test_pg_affected_rows_match_the_reference_for_parent_and_child_groups(affected_tenant):
+    store, prepared = affected_tenant
+    with store.connection('gamma') as conn:
+        expected = _rows(_reference_affected(conn, 'gamma', prepared))
+        actual = _rows(store._affected(conn, 'gamma', prepared))
+    entities = {dict(row)['entity_id'] for row in expected}
+    # The scenario really exercises siblings, both parents of a moved child and a PUBLIC row.
+    assert {'DEV', 'DEV_A', 'OLDPARENT', 'OLD_SIB', 'NEWPARENT', 'P1'} <= entities
+    assert not {'UNREL', 'UNREL_CHILD'} & entities
+    assert actual == expected
+
+
+def test_pg_affected_lookups_can_use_indexes_under_rls(affected_tenant):
+    # Under RLS PostgreSQL will not use an index on COALESCE(NULLIF(parent,''),entity);
+    # every batch then re-read the whole tenant partition (55 min for a 100 MiB re-upload).
+    store, prepared = affected_tenant
+    with store.connection('gamma') as conn:
+        statements = []
+        execute = conn.execute
+        def capture(statement, params=()):
+            if statement.lstrip().upper().startswith('SELECT') and 'FROM observation' in statement:
+                statements.append((statement, params))
+            return execute(statement, params)
+        conn.execute = capture
+        store._affected(conn, 'gamma', prepared)
+        conn.execute = execute
+        assert statements
+        conn.execute('SET LOCAL enable_seqscan = off')
+        for statement, params in statements:
+            plan = '\n'.join(str(next(iter(dict(row).values()))) for row in conn.execute('EXPLAIN (COSTS OFF) ' + statement, params))
+            conditions = [line for line in plan.splitlines() if 'Index Cond' in line]
+            assert 'Seq Scan' not in plan and conditions, plan
+            # The entity (or parent) column must narrow the index lookup itself, not a post-scan Filter.
+            assert all('entity_id' in line for line in conditions), plan
+            assert 'COALESCE' not in plan, plan

@@ -154,26 +154,39 @@ class PostgresStore(LocalStore):
             return self._visible(conn, tenant_id)
 
     def _affected(self, conn, tenant_id, prepared):
-        identities = list(prepared[['entity_id','reporting_scope']].drop_duplicates().itertuples(index=False, name=None))
-        previous = []
+        """Visible rows of every benchmark group the upload can change, tenant rows first.
+
+        Groups come from the uploaded rows and their previous versions. Members are then found
+        by plain columns (entity_id for roots, parent_entity_id for children): under forced RLS
+        PostgreSQL will not use the index on COALESCE(NULLIF(parent_entity_id,''),entity_id),
+        and the old group predicate re-read the tenant's whole partition for every batch.
+        Each query over-fetches a little (other years and metrics); group_key filters exactly.
+        """
         columns = ','.join(FRAME_COLUMNS)
-        for start in range(0, len(identities), 500):
-            chunk = identities[start:start+500]
-            previous.extend(dict(row) for row in conn.execute(
-                f'SELECT {columns} FROM observation WHERE tenant_id IN (?,?) AND (entity_id,reporting_scope) IN ('
-                + ','.join('(?,?)' for _ in chunk) + ') ORDER BY CASE WHEN tenant_id=? THEN 0 ELSE 1 END',
-                ('PUBLIC', tenant_id, *[v for pair in chunk for v in pair], tenant_id)))
-        groups = list({group_key(row) for row in previous + prepared.to_dict('records')})
-        visible = {}
+
+        def fetch(column, values, scopes):
+            if not values:
+                return []
+            return [dict(row) for row in conn.execute(
+                f'SELECT {columns} FROM observation WHERE tenant_id IN (?,?) '
+                f'AND {column} = ANY(?) AND reporting_scope = ANY(?)',
+                ('PUBLIC', tenant_id, sorted(values), sorted(scopes)))]
+
+        identities = {(str(entity), str(scope)) for entity, scope in
+                      prepared[['entity_id', 'reporting_scope']].drop_duplicates().itertuples(index=False, name=None)}
+        previous = [row for row in fetch('entity_id', {e for e, _ in identities}, {s for _, s in identities})
+                    if (row['entity_id'], row['reporting_scope']) in identities]
+        groups = {group_key(row) for row in previous + prepared.to_dict('records')}
+        members = {(group[3], group[0]) for group in groups}
+        roots = members - identities
+        candidates = previous
+        candidates += fetch('entity_id', {e for e, _ in roots}, {s for _, s in roots})
+        candidates += fetch('parent_entity_id', {e for e, _ in members}, {s for _, s in members})
         natural = [key for key in UPSERT_KEY if key != 'tenant_id']
-        for start in range(0, len(groups), 500):
-            chunk = groups[start:start+500]
-            rows = conn.execute(f'SELECT {columns} FROM observation WHERE tenant_id IN (?,?) AND '
-                "(reporting_scope,reporting_year,metric_code,COALESCE(NULLIF(parent_entity_id,''),entity_id)) IN ("
-                + ','.join('(?,?,?,?)' for _ in chunk) + ') ORDER BY CASE WHEN tenant_id=? THEN 0 ELSE 1 END',
-                ('PUBLIC', tenant_id, *[v for group in chunk for v in group], tenant_id))
-            for row in rows:
-                visible.setdefault(tuple(row[key] for key in natural), dict(row))
+        visible = {}
+        for row in sorted(candidates, key=lambda row: row['tenant_id'] != tenant_id):
+            if group_key(row) in groups:
+                visible.setdefault(tuple(row[key] for key in natural), row)
         return list(visible.values())
 
     def archive_import(self, conn, import_id, tenant_id, filename, body, summary, upload_job):
