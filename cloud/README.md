@@ -42,6 +42,13 @@ CloudFront Deployed / Enabled，主队列及 DLQ 为空，无业务告警；五�
 临时 Cognito 客户端已删除、membership 已禁用，正式 Gateway 仅接受原浏览器客户端 audience。
 自动扩容上限 API 3 / Worker 4；双 Worker 实际并行已验证，空闲缩回一台的规则已生效。
 
+### 发布记录（2026-12-06）
+
+镜像 `918eb96`（`sha256:1d5def04…`）修复边界依据校验与报告范围。因统计指纹变化按停写流程发布：
+先单独部署 `BackendOperationsStack` → `publish-runtime`（12,769 条公共观测、7 个私有租户，
+statistics_version `cbd05120…`）→ 全量部署 API / Worker。上传在约 07:13–07:17 UTC 不可用，读取不受影响。
+发布后 API / Worker 各 1 台运行新镜像、无重启，队列与 DLQ 为空，CloudFront health 200、未登录 401。
+
 ## 本轮验收
 
 - CloudFront 首页 / health 为 200，未登录业务请求为 401；真实 Cognito token 经 CloudFront 上传、读取报告成功。

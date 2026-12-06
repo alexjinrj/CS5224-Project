@@ -19,8 +19,8 @@
   "authorization_scopes": [
     "spip/access"
   ],
-  "api_image": "${SPIP_AWS_ACCOUNT_ID}.dkr.ecr.ap-southeast-1.amazonaws.com/spip-backend@sha256:4647d4348d58f8efecda1041af79701566621349b05dbd9fd1997ba641fac3aa",
-  "worker_image": "${SPIP_AWS_ACCOUNT_ID}.dkr.ecr.ap-southeast-1.amazonaws.com/spip-backend@sha256:4647d4348d58f8efecda1041af79701566621349b05dbd9fd1997ba641fac3aa",
+  "api_image": "${SPIP_AWS_ACCOUNT_ID}.dkr.ecr.ap-southeast-1.amazonaws.com/spip-backend@sha256:1d5def0488297ebfde04edd6f8c6cbae0f18a8803b502edbcfb5883e83438b44",
+  "worker_image": "${SPIP_AWS_ACCOUNT_ID}.dkr.ecr.ap-southeast-1.amazonaws.com/spip-backend@sha256:1d5def0488297ebfde04edd6f8c6cbae0f18a8803b502edbcfb5883e83438b44",
   "job_lease_seconds": 840,
   "persist_uploads": true,
   "autoscaling_enabled": true,
