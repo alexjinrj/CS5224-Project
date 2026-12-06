@@ -80,16 +80,20 @@ uv run python tests/user/stress.py api --base-url http://127.0.0.1:8010 --reques
 uv run python tests/user/stress.py generate --rows 1000
 uv run python tests/user/stress.py import --base-url http://127.0.0.1:8010 --file tests/user/output/stress.csv
 
-# 上传上限（10 MiB = 10,485,760 字节）边界文件，内容均可通过导入校验；Git 忽略，可按此重新生成
-uv run python tests/user/stress.py generate --rows 32664 --output tests/user/data/stress_9mb_under_limit.csv  # 约 8.99 MiB，应成功
-uv run python tests/user/stress.py generate --rows 37004 --output tests/user/data/stress_10mb_over_limit.csv  # 约 10.19 MiB，应被拒绝
+# 中等文件，内容均可通过导入校验；Git 忽略，可按此重新生成
+uv run python tests/user/stress.py generate --rows 32664 --output tests/user/data/stress_9mb.csv   # 约 8.99 MiB
+uv run python tests/user/stress.py generate --rows 37004 --output tests/user/data/stress_10mb.csv  # 约 10.19 MiB（旧上限以上）
+# 上传上限（100 MiB = 104,857,600 字节）边界文件
+uv run python tests/user/stress.py generate --rows 332000 --output tests/user/data/stress_99mb_under_limit.csv  # 约 99.0 MiB，应成功
+uv run python tests/user/stress.py generate --rows 338800 --output tests/user/data/stress_101mb_over_limit.csv  # 约 101.03 MiB，应被拒绝
 ```
 
 每行使用不同 property ID，确保压力来自真实观测数量，而不是同一键重复后只剩一行。
 同样规模重复导入会更新已有键；需要比较首次插入耗时时，用新的独立数据库重新启动。
 也可在浏览器上传生成的 CSV，观察选择文件、上传进度、结果列表与页面响应；API 导入测量不包含浏览器解析和渲染耗时。
-当前前后端限制文件 **10 MiB**。生成 50,000 行约 14 MB，会超过限制：浏览器应提示拒绝，API 应返回 413 且不写入；
-这是输入上限测试，不代表内存或计算能力测试。以脚本实际输出的 `file_bytes` 为准。
+当前前后端限制文件 **100 MiB**（此前为 10 MiB）。超过时浏览器应提示拒绝，API 应返回 413 且不写入；
+以脚本实际输出的 `file_bytes` 为准。100 MiB 附近的本地耗时与内存见 [cloud/README.md](../cloud/README.md#大文件上传100-mib)；
+重复上传同一大文件（全部为更新）是需要单独测的情形。
 
 脚本只访问 localhost，结果存入 `user/output/`：请求成功/失败数、错误率、成功请求吞吐量、p50 / p95，以及文件字节数、导入摘要。
 `passed` 默认仅表示无请求错误；可用 `--max-p95 5` 明确要求 p95 ≤ 5 秒。超时/错误不会被算进成功延迟，但会导致整体失败。
@@ -100,7 +104,7 @@ uv run python tests/user/stress.py generate --rows 37004 --output tests/user/dat
 
 ### 最近一次执行（2026-12-05）
 
-2026-12-06 离线复验：后端 **227 项**、前端 **32 项**、CDK **52 项**测试通过，前端 lint / build 与离线 smoke 通过；本地 PostgreSQL 集成测试 **12 项**通过。
+2026-12-06 离线复验：后端 **227 项**、前端 **34 项**、CDK **52 项**测试通过，前端 lint / build 与离线 smoke 通过；本地 PostgreSQL 集成测试 **14 项**通过（含受影响统计组查找的结果一致与索引计划检查）。
 真实本地 TLS PostgreSQL 验证迁移、RLS/角色、上传与全量参考统计一致、并发领取/版本 fencing，
 以及长事务期间新上传、其他租户和恢复扫描不被阻塞。这些集成检查使用 Docker，不连接 RDS。
 
@@ -113,7 +117,7 @@ uv run python tests/user/stress.py generate --rows 37004 --output tests/user/dat
 36 次报告请求、并发 6 全部成功，p95 约 3.0 秒；两个租户各 5,000 条约 20.2 秒完成，观察到同时 RUNNING。
 CloudFront 带身份上传并读取报告通过；没有将此称为真人浏览器易用性验收。
 证据保存在忽略 Git 的 `output/cloud-sync-20261205/`；合成数据不写入公共基准。
-未验证最大吞吐、10 MiB 上限附近性能或四台 Worker 上限；组织 SCP 不允许读取 Service Quotas。
+未验证最大吞吐、云端 100 MiB 上限附近性能或四台 Worker 上限；组织 SCP 不允许读取 Service Quotas。
 验收结束后临时身份已撤销，API / Worker 各一台，队列均空；CloudFront / RDS 保持开启。
 
 本机一次测量（完整公共种子、独立 SQLite、单 API 进程）：目录 60 次请求、并发 6 全部成功，p95 约 1.01 秒。

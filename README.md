@@ -90,6 +90,12 @@ about 90 s, so four tenants each uploading 10k rows were still processed seriall
 (queued 1–54 s, last end-to-end 76 s). RDS `db.t4g.micro` CPU credits reached 0 during the test.
 Connection budget: API 3 × 8 + Worker 4 × 4 = 40.
 
+**Upload limit: 100 MiB** (10 MiB in the measurements above). Raising it exposed a slow path: under
+RLS, PostgreSQL ignored the expression index used to find affected peer groups, so re-uploading the same
+100 MiB file took about 55 min locally. Lookups now use plain-column indexes (migration 007): 217 s, and
+93 s for a first upload (local Docker, not yet measured in the cloud). Streaming, chunked processing for
+larger files is future work ([cloud/README.md](cloud/README.md#大文件上传100-mib)).
+
 ## Run locally
 
 Requires uv, Node.js 22.12+, and, for uploads, a dedicated Standard SQS queue (local and cloud queues
@@ -112,8 +118,8 @@ in **Comparison**, 2025 EUI should be **145 / 260 kWh/m²/yr**. Trial and stress
 uv run pytest -q                                              # backend + cloud tooling: 227 passed
 uv run python tests/functional/smoke.py
 uv run --locked --project cloud/infra pytest -q cloud/infra/tests   # CDK: 52 passed
-bash cloud/scripts/test_backend_postgres.sh                   # Docker PostgreSQL + TLS: 12 passed
-cd frontend && npm ci && npm run lint && npm test && npm run build   # frontend: 32 passed
+bash cloud/scripts/test_backend_postgres.sh                   # Docker PostgreSQL + TLS: 14 passed
+cd frontend && npm ci && npm run lint && npm test && npm run build   # frontend: 34 passed
 ```
 
 Counts are from a full run on 2026-12-06. None of these checks need AWS credentials. The PostgreSQL

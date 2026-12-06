@@ -1,6 +1,9 @@
 import { API_BASE_URL, classifyApiError } from '../api'
 import { authenticatedFetch } from '../auth'
 
+// Must match MAX_UPLOAD_BYTES in src/spip/api.py.
+export const MAX_UPLOAD_BYTES = 100 * 1024 * 1024
+
 export function createIdempotencyKey(prefix = 'spip-upload') {
   const suffix =
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'

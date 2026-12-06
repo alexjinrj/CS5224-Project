@@ -34,7 +34,7 @@ API 使用 `spip_api`，Worker 使用 `spip_worker`，均无表所有权或 BYPA
 2026-12-05 已应用迁移 005 / 006，发布 12,769 条公共观测并保留五个历史私有租户；旧库/表和历史日志未删除。
 迁移前快照 `spip-runtime-migration-20261205` 已完成。
 
-应用上限 10 MiB；云端不经 Gateway 转发原文件，SQL 保存固定 VersionId / 大小 / SHA-256 的 S3 指针。
+应用上限 100 MiB；云端不经 Gateway 转发原文件，SQL 保存固定 VersionId / 大小 / SHA-256 的 S3 指针。
 版本发布、锁、一致快照与 RLS 边界见 [架构文档](../docs/ARCHITECTURE.md)。
 
 最终核对：API / Worker 各 desired=running=1、pending=0；旧服务均为 0，RDS available，
@@ -85,6 +85,31 @@ Worker 内存仅用约 5%，改为 1 vCPU / 2 GB。
 RDS db.t4g.micro 的 CPU 积分在测试期间降到 0（unlimited 模式会产生少量额外费用，不会降速）；
 持续高负载建议 db.t4g.small。数据库连接上限预算：API 3×8 + Worker 4×4 = 40。
 组织 SCP 拒绝读取 Service Quotas，未验证账户允许的最大 Fargate 扩容数量；已验证实际双 Worker 并行。
+
+## 大文件上传（100 MiB）
+
+上限由 10 MiB 提高到 100 MiB（API、预签名、前端同一数值）。公共数据集本身约 4.08 MiB。
+提高前发现：同一 100 MiB 文件**重复上传**（全部是更新）在本地 PostgreSQL 约需 55 分钟，首次上传仅 140 秒。
+原因是 RLS 下 PostgreSQL 不使用 `COALESCE(NULLIF(parent_entity_id,''),entity_id)` 表达式索引，
+查找受影响统计组时每 500 个组就把租户整个分区读一遍（每批约 5 秒，660 批）；已有数据的租户在正常大小重复上传时也受影响。
+现改为只按普通列查找（`entity_id` / `parent_entity_id`，迁移 `007_parent_group_index.sql`），
+`cloud/runtime/tests/test_runtime.py` 以旧算法为参照核对结果一致，并以 Worker 角色检查查询计划用索引条件定位。
+
+本地测量（2026-12-06，Docker PostgreSQL 18 + TLS，单 Worker 进程；不是云端数据）：
+
+| 文件 | 修复前 | 修复后 | Worker 峰值内存 |
+|---|---|---|---|
+| 33k 行 / 9.9 MiB 首次 | 14 秒 | 9.7 秒 | 215 MiB |
+| 330k 行 / 99.7 MiB 首次 | 140 秒 | 93 秒 | 1.18 GiB |
+| 330k 行 / 99.7 MiB 重复上传（全部更新） | 约 55 分钟 | 217 秒 | 1.16 GiB |
+| 本地 SQLite：首次 / 重复上传 | — | 43 / 35 秒 | 最高 1.6 GiB |
+
+云端尚未用 100 MiB 实测。按此前 10 MiB 云端/本地耗时比（52 / 14 秒）粗估，首次约 6 分钟、重复上传约 13 分钟，
+仍在租约续期范围内；Worker 2 GB 内存余量不大，db.t4g.micro 积分可能耗尽。前端列映射会增加标准列，
+接近上限的文件映射后可能超过 100 MiB，此时浏览器直接提示拆分文件。
+
+**后续工作：** 更大的文件需要流式读取、分块校验与写入（分阶段表 + 最后一次性切换），
+避免整份文件和全部行同时在内存中，并让单个任务的事务不随文件线性变长。目前不做。
 
 ## 构建与部署
 

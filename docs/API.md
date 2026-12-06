@@ -13,7 +13,7 @@
 | `POST /analyze` | multipart：`file`；query：`entity_id`、可选 `reporting_year`、`scope` | 本地同步分析，仅使用该文件，返回分析 JSON |
 | `GET /imports/config` | 无 | `mode=multipart`（本地）或 `s3`（云端）及大小上限 |
 | `POST /imports/s3` | JSON：key、version_id、filename、size、sha256；header：Idempotency-Key | 云端确认原件并创建异步任务，返回 202 |
-| `POST /imports` | multipart：`file`，最多 10 MiB；建议 header：`Idempotency-Key` | 202：`job_id`、`status`、`stage`；自动通过 SQS 处理 |
+| `POST /imports` | multipart：`file`，最多 100 MiB；建议 header：`Idempotency-Key` | 202：`job_id`、`status`、`stage`；自动通过 SQS 处理 |
 | `GET /imports` | 无 | 当前租户最近 20 个上传任务，不包含原文 |
 | `GET /imports/{job_id}` | 任务 ID | 状态、阶段、错误；成功包含 `summary` |
 | `POST /analysis-jobs` | 旧接口 | 410：不再要求手动发起分析 |
@@ -27,7 +27,7 @@
 
 常见错误：401 身份无效，403 无租户归属，404 实体或任务不可见，409 幂等键对应不同请求，
 422 参数或数据格式无效，503 上传服务未配置或队列发送失败。
-新上传仅立即检查文件非空、扩展名和 10 MiB 限制。内容、单位和计量边界错误由异步任务 FAILED 报告；失败不部分入库。
+新上传仅立即检查文件非空、扩展名和 100 MiB 限制。内容、单位和计量边界错误由异步任务 FAILED 报告；失败不部分入库。
 本地 `/imports` 使用 SQLite multipart；云端使用 `/uploads` 取预签名、S3 PUT、`/imports/s3` 确认。
 云端 Gateway 不暴露旧 `/jobs`、`/analyze` 或手动 analysis-jobs 路由；云端 multipart 上传不启用。
 队列未配置时返回 503；发送失败时任务仍持久化，由 outbox 重试。202 只表示已接收。

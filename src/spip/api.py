@@ -109,7 +109,7 @@ _datasource: DataSource = build_data_source()
 # Upload presigning, job state and dispatch are absent locally; routes answer 503.
 _job_store, _uploader, _job_queue = build_pipeline()
 _import_queue = JobQueue(os.environ['SPIP_IMPORT_QUEUE_URL']) if os.environ.get('SPIP_IMPORT_QUEUE_URL') else None
-MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 
 
 class JobRequest(BaseModel):
@@ -384,13 +384,13 @@ async def post_analyze(
     _scope(scope)
     if not entity_id:
         raise HTTPException(status_code=422, detail="entity_id is required")
-    frame = _read_csv(await file.read(10 * 1024 * 1024 + 1))
+    frame = _read_csv(await file.read(MAX_UPLOAD_BYTES + 1))
     return JSONResponse(_analyse(frame, entity_id, reporting_year, scope, principal.tenant_id))
 
 
 def _read_csv(body: bytes):
-    if len(body) > 10 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="CSV must be at most 10 MB")
+    if len(body) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="CSV must be at most 100 MiB")
     try:
         # Preserve identifiers and postal codes, including leading zeroes.
         frame = pd.read_csv(BytesIO(body), dtype=str, keep_default_na=False).replace("", None)
@@ -407,7 +407,7 @@ def _local_store() -> LocalStore:
 
 @app.get(f'{PREFIX}/imports/config')
 def import_configuration(principal: Principal = Depends(get_principal)):
-    return {'mode': 's3' if getattr(_datasource, 'cloud_uploads', False) else 'multipart', 'max_bytes': 10*1024*1024}
+    return {'mode': 's3' if getattr(_datasource, 'cloud_uploads', False) else 'multipart', 'max_bytes': MAX_UPLOAD_BYTES}
 
 
 class S3ImportRequest(BaseModel):
@@ -429,7 +429,7 @@ def post_s3_import(payload: S3ImportRequest, principal: Principal = Depends(get_
     import re
     if not owns_upload_key(principal.tenant_id, payload.key):
         raise HTTPException(status_code=403, detail='Upload is not owned by this tenant')
-    if not re.fullmatch('[0-9a-f]{64}', payload.sha256) or not payload.version_id or not payload.filename.lower().endswith('.csv') or not 0 < payload.size <= 10*1024*1024:
+    if not re.fullmatch('[0-9a-f]{64}', payload.sha256) or not payload.version_id or not payload.filename.lower().endswith('.csv') or not 0 < payload.size <= MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=422, detail='Invalid CSV upload metadata')
     from botocore.exceptions import ClientError
     try:
@@ -458,9 +458,9 @@ def post_import(
         raise HTTPException(status_code=422, detail='Upload directly to S3, then confirm at /imports/s3')
     if _import_queue is None:
         raise HTTPException(status_code=503, detail='Configure SPIP_IMPORT_QUEUE_URL and start the SQS import worker.')
-    body = file.file.read(10 * 1024 * 1024 + 1)
-    if len(body) > 10 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail='CSV must be at most 10 MB')
+    body = file.file.read(MAX_UPLOAD_BYTES + 1)
+    if len(body) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail='CSV must be at most 100 MiB')
     if not body or not (file.filename or '').lower().endswith('.csv'):
         raise HTTPException(status_code=422, detail='Choose a non-empty CSV file.')
     try:
@@ -526,7 +526,7 @@ def post_uploads(payload: UploadReservation | None = None,
     """
     size = payload.size if payload else None
     if size is not None and not 0 < size <= MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail='CSV must be between 1 byte and 10 MiB')
+        raise HTTPException(status_code=413, detail='CSV must be between 1 byte and 100 MiB')
     if getattr(_datasource, 'cloud_uploads', False):
         if _uploader is None or _import_queue is None:
             raise HTTPException(status_code=503, detail='S3 import service is not configured')

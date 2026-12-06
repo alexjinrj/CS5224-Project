@@ -8,6 +8,15 @@ import { readPublishedAnalysis } from './analysisReader'
 import { webcrypto } from 'node:crypto'
 
 vi.mock('../auth', () => ({ authenticatedFetch: vi.fn() }))
+const mappedSize = vi.hoisted(() => ({ value: null }))
+vi.mock('./csvColumnMapper', async (importOriginal) => {
+  const actual = await importOriginal()
+  return { ...actual, makeMappedFile: (...args) => {
+    const mapped = actual.makeMappedFile(...args)
+    if (mappedSize.value) Object.defineProperty(mapped, 'size', { value: mappedSize.value })
+    return mapped
+  } }
+})
 
 const job = { job_id: 'upload1', filename: 'new.csv', status: 'QUEUED', stage: 'QUEUED' }
 const summary = { inserted: 2, updated: 0, duplicates: 0, targets: [
@@ -17,7 +26,7 @@ const report = { entity_id: 'NEW', reporting_year: 2026, metrics: [] }
 const json = (body, status=200) => ({ ok: true, status, json: async () => body })
 const file = () => new File(['entity_id,reporting_year\nNEW,2026'], 'new.csv', { type: 'text/csv' })
 
-beforeEach(() => { vi.clearAllMocks(); sessionStorage.clear() })
+beforeEach(() => { vi.clearAllMocks(); sessionStorage.clear(); mappedSize.value = null })
 
 it('submits a file without choosing a property and reuses the upload key after network failure', async () => {
   const submit = vi.fn().mockRejectedValueOnce(new Error('Network error')).mockResolvedValueOnce(json(job,202))
@@ -44,6 +53,31 @@ it('uploads independently of the catalogue with no second analysis action', asyn
   expect(await screen.findByText('Upload received. Your results will update automatically.')).toBeVisible()
   expect(onImportSuccess).toHaveBeenCalledWith(job)
   expect(screen.queryByRole('button', { name: 'Run analysis' })).toBeNull()
+})
+
+const sized = (size) => Object.defineProperty(file(), 'size', { value: size })
+
+it('accepts CSV files up to 100 MiB and refuses larger ones before upload', () => {
+  render(<CsvUpload importHandler={vi.fn()} />)
+  const input = screen.getByLabelText('Choose a CSV file')
+  fireEvent.change(input, { target: { files: [sized(100 * 1024 * 1024)] } })
+  expect(screen.getByText('new.csv')).toBeVisible()
+  fireEvent.change(input, { target: { files: [sized(100 * 1024 * 1024 + 1)] } })
+  expect(screen.getByText('Choose a non-empty CSV file up to 100 MB.')).toBeVisible()
+  expect(screen.queryByText('new.csv')).toBeNull()
+})
+
+it('refuses a mapped CSV that grows past the upload limit', async () => {
+  const importHandler = vi.fn()
+  mappedSize.value = 100 * 1024 * 1024 + 1
+  const complete = new File(['entity_id,reporting_scope,reporting_year,metric_code,standardised_value,canonical_unit,comparability_status,property_type,region\n'
+    + 'NEW,asset,2026,ENERGY_INTENSITY_EUI,100,kWh/m2/yr,COMPARABLE,office,central'], 'new.csv', { type: 'text/csv' })
+  render(<CsvUpload importHandler={importHandler} />)
+  fireEvent.change(screen.getByLabelText('Choose a CSV file'), { target: { files: [complete] } })
+  fireEvent.click(screen.getByRole('button', { name: 'Map CSV columns' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Use mapped CSV' }))
+  expect(await screen.findByText(/mapped CSV is larger than 100 MB/)).toBeVisible()
+  expect(importHandler).not.toHaveBeenCalled()
 })
 
 it('keeps the selected file while upload acceptance is pending', async () => {

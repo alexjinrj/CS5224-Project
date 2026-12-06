@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { importCsv } from './csvUploadHandler'
+import { MAX_UPLOAD_BYTES, importCsv } from './csvUploadHandler'
 import {
   SPIP_MAPPING_FIELDS, SPIP_REQUIRED_FIELDS, buildDefaultColumnMap, generateStandardisedCsv, makeMappedFile, parseCsvText,
 } from './csvColumnMapper'
@@ -17,9 +17,9 @@ function CsvUpload({ onImportSuccess, importHandler = importCsv }) {
     setMapping(null)
     setError('')
     attempt.current = {}
-    if (next && (!next.name.toLowerCase().endsWith('.csv') || next.size === 0 || next.size > 10 * 1024 * 1024)) {
+    if (next && (!next.name.toLowerCase().endsWith('.csv') || next.size === 0 || next.size > MAX_UPLOAD_BYTES)) {
       setFile(null)
-      setError('Choose a non-empty CSV file up to 10 MB.')
+      setError('Choose a non-empty CSV file up to 100 MB.')
       return
     }
     setFile(next || null)
@@ -38,7 +38,10 @@ function CsvUpload({ onImportSuccess, importHandler = importCsv }) {
   function applyMapping() {
     try {
       const result = generateStandardisedCsv(mapping.rows, mapping.fields)
-      setFile(makeMappedFile(result.csvText, file.name))
+      const mapped = makeMappedFile(result.csvText, file.name)
+      // Mapping adds standard columns, so a file near the limit can grow past it.
+      if (mapped.size > MAX_UPLOAD_BYTES) throw new Error('The mapped CSV is larger than 100 MB. Split the file and upload each part.')
+      setFile(mapped)
       attempt.current = {}
       setMapping(null)
       setError('')
@@ -70,7 +73,7 @@ function CsvUpload({ onImportSuccess, importHandler = importCsv }) {
         <form onSubmit={handleImport}>
           <label className="csv-file-label" htmlFor="csv-file">Choose a CSV file</label>
           <input id="csv-file" className="csv-file-input" type="file" accept=".csv,text/csv" disabled={Boolean(busy)} onChange={changeFile} />
-          <p className="csv-file-help">CSV, up to 10 MB. Metric and unit checks are performed by the backend.</p>
+          <p className="csv-file-help">CSV, up to 100 MB. Metric and unit checks are performed by the backend.</p>
           {file && <p className="csv-file-name">{file.name}</p>}
           {file && !mapping && <button className="csv-secondary-button" type="button" disabled={Boolean(busy)} onClick={openMapping}>Map CSV columns</button>}
           {mapping && (

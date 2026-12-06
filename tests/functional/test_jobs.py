@@ -234,7 +234,7 @@ def test_job_queue_sends_envelope_when_client_injected():
 
 def test_declared_upload_size_is_bounded_and_signed(pipeline, monkeypatch):
     _, s3, _ = pipeline
-    for size in (0, 10 * 1024 * 1024 + 1):
+    for size in (0, 100 * 1024 * 1024 + 1):
         assert client.post("/uploads", json={"size": size}).status_code == 413
     assert s3.presigned == []  # nothing is signed for refused sizes
 
@@ -244,5 +244,8 @@ def test_declared_upload_size_is_bounded_and_signed(pipeline, monkeypatch):
     monkeypatch.setattr(api, "_import_queue", object())
     assert client.post("/uploads", json={"size": 1234}).status_code == 201
     assert s3.presigned[-1][1]["ContentLength"] == 1234  # S3 rejects any other body length
+    for size in (50 * 1024 * 1024, 100 * 1024 * 1024):  # above the old 10 MiB limit, within 100 MiB
+        assert client.post("/uploads", json={"size": size}).status_code == 201
+        assert s3.presigned[-1][1]["ContentLength"] == size
     assert client.post("/uploads").status_code == 201  # older browsers still work during rollout
     assert "ContentLength" not in s3.presigned[-1][1]
