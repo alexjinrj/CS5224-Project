@@ -93,6 +93,7 @@ function App() {
   const [uploadRefresh, setUploadRefresh] = useState(0)
   const [uploadStatusError, setUploadStatusError] = useState(false)
   const previousUploads = useRef(new Map())
+  const uploadsSeen = useRef(false)
   const pendingUpload = useRef(sessionStorage.getItem('spip.pendingUpload') || '')
 
   const loadEntities = useCallback(async () => {
@@ -168,10 +169,12 @@ function App() {
         setUploads(jobs)
         setUploadStatusError(false)
         active = jobs.some((job) => !['SUCCEEDED', 'FAILED'].includes(job.status))
-        // Include tasks that completed between polls or in another browser tab.
+        // Include tasks that completed between polls or in another browser tab. The first poll only
+        // records history: the initial entity load is already fresh, so reloading would abort it.
         const completed = jobs.filter((job) => job.status === 'SUCCEEDED' &&
-          (previousUploads.current.get(job.job_id) !== 'SUCCEEDED' || pendingUpload.current === job.job_id))
+          ((uploadsSeen.current && previousUploads.current.get(job.job_id) !== 'SUCCEEDED') || pendingUpload.current === job.job_id))
         previousUploads.current = new Map(jobs.map((job) => [job.job_id, job.status]))
+        uploadsSeen.current = true
         if (completed.length) {
           await loadEntities()
           if (controller.signal.aborted) return
@@ -201,12 +204,16 @@ function App() {
     (entity) => entity.entity_id === selectedEntity
   )
   const selectedReportingYears = getReportingYears(selectedEntityDetails)
-  const analyticsRequestKey = JSON.stringify([selectedEntity, selectedYear])
+  // A refreshed entity list can drop the stored year; never leave the dashboard without a request.
+  const activeYear = selectedReportingYears.includes(selectedYear)
+    ? selectedYear
+    : getDefaultReportingYear(selectedEntityDetails)
+  const analyticsRequestKey = JSON.stringify([selectedEntity, activeYear])
   const hasAnalyticsSelection =
     !entitiesLoading &&
     !entitiesError &&
     selectedEntityDetails &&
-    selectedReportingYears.includes(selectedYear)
+    selectedReportingYears.includes(activeYear)
   const currentAnalyticsResult =
     analyticsResult?.key === analyticsRequestKey ? analyticsResult : null
   const analyticsData = currentAnalyticsResult?.data
@@ -219,21 +226,21 @@ function App() {
     )
     const reportingYears = getReportingYears(entity)
 
-    if (analyticsResult?.key === JSON.stringify([selectedEntity, selectedYear])) {
+    if (analyticsResult?.key === JSON.stringify([selectedEntity, activeYear])) {
       return undefined
     }
 
-    if (currentPage !== 'dashboard' || entitiesLoading || entitiesError || !entity || !reportingYears.includes(selectedYear)) {
+    if (currentPage !== 'dashboard' || entitiesLoading || entitiesError || !entity || !reportingYears.includes(activeYear)) {
       return undefined
     }
 
     const controller = new AbortController()
-    const requestKey = JSON.stringify([selectedEntity, selectedYear])
+    const requestKey = JSON.stringify([selectedEntity, activeYear])
 
     async function loadAnalytics() {
       try {
         const response = await readPublishedAnalysis(
-          `${API_BASE_URL}/analysis/${encodeURIComponent(selectedEntity)}?scope=asset&reporting_year=${encodeURIComponent(selectedYear)}`,
+          `${API_BASE_URL}/analysis/${encodeURIComponent(selectedEntity)}?scope=asset&reporting_year=${encodeURIComponent(activeYear)}`,
           { signal: controller.signal }
         )
 
@@ -269,7 +276,7 @@ function App() {
     entitiesError,
     entitiesLoading,
     selectedEntity,
-    selectedYear,
+    activeYear,
   ])
 
   function selectDashboardEntity(entityId) {
@@ -372,7 +379,7 @@ function App() {
 
                 <select
                   id="selectedYear"
-                  value={selectedYear}
+                  value={activeYear}
                   onChange={(event) => setSelectedYear(event.target.value)}
                   disabled={
                     entitiesLoading ||

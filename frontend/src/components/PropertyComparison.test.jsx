@@ -20,3 +20,19 @@ it('does not chart or rank a development value against an ordinary source asset'
   expect(screen.getByText('Aggregated development — not an individual building')).toBeVisible()
   expect(document.querySelector('.recharts-wrapper')).toBeNull()
 })
+
+it('stops retrying when the two reports keep coming from different data versions', async () => {
+  const entities = ['A', 'B'].map((entity_id) => ({ entity_id, entity_name: entity_id, reporting_years: [2025], latest_reporting_year: 2025 }))
+  authenticatedFetch.mockReset()
+  authenticatedFetch.mockImplementation(async (url) => {
+    const id = url.includes('/A?') ? 'A' : 'B'
+    return { ok: true, status: 200, json: async () => ({ entity_id: id, entity_name: id, reporting_year: 2025,
+      data_revision: id === 'A' ? 1 : 2, statistics_version: 'v', metrics: [] }) }
+  })
+  render(<PropertyComparison entities={entities} entitiesLoading={false} />)
+  expect(await screen.findByText(/data changed while comparing/i, {}, { timeout: 5000 })).toBeVisible()
+  const calls = authenticatedFetch.mock.calls.length
+  await new Promise((resolve) => setTimeout(resolve, 600))
+  expect(authenticatedFetch.mock.calls.length).toBe(calls)  // no further requests
+  expect(calls).toBeLessThanOrEqual(10)
+}, 10000)

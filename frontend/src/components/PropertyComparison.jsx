@@ -161,10 +161,14 @@ function PropertyComparison({ entities, entitiesLoading, entitiesError }) {
           fetchProperty(property1),
           fetchProperty(property2)
         ])
-        while (!controller.signal.aborted && (first.data_revision !== second.data_revision || first.statistics_version !== second.statistics_version)) {
-          await new Promise((resolve) => setTimeout(resolve, 250))
+        // An upload may commit between the two reads; retry briefly, then give up rather than poll forever.
+        const mismatched = () => first.data_revision !== second.data_revision || first.statistics_version !== second.statistics_version
+        for (let retry = 0; mismatched() && retry < 4; retry += 1) {
+          await new Promise((resolve) => setTimeout(resolve, Math.min(250 * 2 ** retry, 1000)))
+          if (controller.signal.aborted) return
           ;[first, second] = await Promise.all([fetchProperty(property1), fetchProperty(property2)])
         }
+        if (mismatched()) throw new Error('Data changed while comparing. Try again in a moment.')
 
         if (!controller.signal.aborted) {
           setComparisonResult({

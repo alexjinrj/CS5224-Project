@@ -164,3 +164,34 @@ it('waits for published statistics rather than displaying an empty 202 report', 
   expect(await response.json()).toEqual(report)
   expect(apiFetch).toHaveBeenCalledTimes(2)
 })
+
+const tower = (years, latest) => ({ entity_id: 'A', entity_name: 'Tower A', reporting_years: years, latest_reporting_year: latest, scope: 'asset' })
+
+it('loads properties once when the tenant only has earlier finished uploads', async () => {
+  authenticatedFetch.mockImplementation(async (url) => {
+    if (url.includes('/entities')) return json({ entities: [tower([2025], 2025)] })
+    if (url.endsWith('/imports')) return json({ jobs: [{ ...job, status: 'SUCCEEDED', summary }] })
+    if (url.includes('/analysis/A')) return json({ ...report, entity_id: 'A' })
+    throw new Error(`Unexpected request ${url}`)
+  })
+  render(<App />)
+  await waitFor(() => expect(authenticatedFetch.mock.calls.filter(([url]) => url.endsWith('/imports')).length).toBe(1))
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)) })
+  expect(authenticatedFetch.mock.calls.filter(([url]) => url.includes('/entities'))).toHaveLength(1)
+})
+
+it('requests an available year when a refreshed property no longer has the selected one', async () => {
+  sessionStorage.setItem('spip.pendingUpload', job.job_id)
+  let entityCalls = 0, releaseImports
+  authenticatedFetch.mockImplementation(async (url) => {
+    if (url.includes('/entities')) return json({ entities: [++entityCalls === 1 ? tower([2024, 2025], 2025) : tower([2023], 2023)] })
+    if (url.endsWith('/imports')) return new Promise((resolve) => { releaseImports = resolve })
+    if (url.includes('/analysis/A')) return json({ ...report, entity_id: 'A' })
+    throw new Error(`Unexpected request ${url}`)
+  })
+  render(<App />)
+  await waitFor(() => expect(authenticatedFetch.mock.calls.some(([url]) => url.includes('reporting_year=2025'))).toBe(true))
+  // The own upload finishes without targets, so only the refreshed list can change the year.
+  await act(async () => releaseImports(json({ jobs: [{ ...job, status: 'SUCCEEDED', summary: { inserted: 0, targets: [] } }] })))
+  await waitFor(() => expect(authenticatedFetch.mock.calls.some(([url]) => url.includes('reporting_year=2023'))).toBe(true))
+})
