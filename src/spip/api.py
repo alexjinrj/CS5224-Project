@@ -88,7 +88,7 @@ app = FastAPI(title="SPIP ESG Analytics Engine", version="0.3.0", lifespan=lifes
 
 #: Optional prefix for deployments that keep the browser-facing `/api` segment at the
 #: gateway instead of stripping it. Default "" matches the CDK route definitions
-#: (`/uploads`, `/jobs`, ...). `/health` stays unprefixed for the ALB probe either way.
+#: (`/uploads`, `/imports`, ...). `/health` stays unprefixed for the ALB probe either way.
 PREFIX = os.environ.get("SPIP_API_PREFIX", "").rstrip("/")
 app.add_middleware(
     CORSMiddleware,
@@ -230,8 +230,9 @@ class _VersionedCache:
     publication is visible on the next request; the TTL bounds any other drift.
     """
 
-    def __init__(self, ttl=60.0, size=256):
-        self.ttl, self.size, self.lock, self.entries = ttl, size, threading.Lock(), OrderedDict()
+    def __init__(self, ttl=60.0, size=256, max_bytes=64 * 1024 * 1024):
+        self.ttl, self.size, self.max_bytes = ttl, size, max_bytes
+        self.lock, self.entries, self.bytes = threading.Lock(), OrderedDict(), 0
         self.gates = KeyedGates()
 
     def get_or_load(self, key, loader):
@@ -248,18 +249,33 @@ class _VersionedCache:
             if hit and hit[0] > time.monotonic():
                 self.entries.move_to_end(key)
                 return hit[1]
-            self.entries.pop(key, None)
+            self._drop(key)
             return None
 
     def put(self, key, value):
+        cost = sum(len(part) for part in value)
         with self.lock:
-            self.entries[key] = (time.monotonic() + self.ttl, value)
-            while len(self.entries) > self.size:
-                self.entries.popitem(last=False)
+            self._drop(key)
+            now = time.monotonic()
+            # Old data versions are never read again; sweep them on write too.
+            for stale in [k for k, (expires, _, _) in self.entries.items() if expires <= now]:
+                self._drop(stale)
+            if cost > self.max_bytes:
+                return value
+            self.entries[key] = (now + self.ttl, value, cost)
+            self.bytes += cost
+            while len(self.entries) > self.size or self.bytes > self.max_bytes:
+                self._drop(next(iter(self.entries)))
         return value
 
+    def _drop(self, key):
+        entry = self.entries.pop(key, None)
+        if entry:
+            self.bytes -= entry[2]
 
-_catalogue_cache = _VersionedCache(float(os.environ.get('SPIP_CATALOGUE_CACHE_SECONDS', '60')))
+
+_catalogue_cache = _VersionedCache(float(os.environ.get('SPIP_CATALOGUE_CACHE_SECONDS', '60')),
+                                   max_bytes=int(os.environ.get('SPIP_CATALOGUE_CACHE_BYTES', 64 * 1024 * 1024)))
 
 
 @app.get(f"{PREFIX}/entities")

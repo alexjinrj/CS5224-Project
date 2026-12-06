@@ -144,3 +144,20 @@ def test_synchronous_analysis_runs_off_the_event_loop():
     # Parsing and analysing up to 100 MiB inside an async route would block every other request.
     import inspect
     assert not inspect.iscoroutinefunction(api.post_analyze)
+
+
+def test_catalogue_cache_drops_expired_entries_and_respects_a_byte_budget(monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(api.time, 'monotonic', lambda: now[0])
+    cache = api._VersionedCache(ttl=10, size=256, max_bytes=100)
+    cache.put('old', (b'x' * 20, b'y' * 5))
+    now[0] += 11
+    cache.put('new', (b'x' * 20, b'y' * 5))
+    assert list(cache.entries) == ['new']  # expired entry swept on write, not only on read
+    assert cache.bytes == 25
+    for key in 'abcd':
+        cache.put(key, (b'x' * 20, b'y' * 5))
+    assert cache.bytes <= 100
+    assert 'new' not in cache.entries and 'd' in cache.entries
+    cache.put('huge', (b'x' * 200, b''))  # larger than the whole budget: returned, never stored
+    assert 'huge' not in cache.entries and cache.bytes <= 100
