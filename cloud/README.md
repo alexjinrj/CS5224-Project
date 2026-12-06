@@ -42,6 +42,16 @@ CloudFront Deployed / Enabled，主队列及 DLQ 为空，无业务告警；五�
 临时 Cognito 客户端已删除、membership 已禁用，正式 Gateway 仅接受原浏览器客户端 audience。
 自动扩容上限 API 3 / Worker 4；双 Worker 实际并行已验证，空闲缩回一台的规则已生效。
 
+### 发布记录（2026-12-06 第二次）
+
+镜像 `372b47a`（`sha256:1b4396fe…`）：统计成员改按码点排序（迁移 008），导入 summary 只存 20 个 target 和总数，
+以及小写 combined_metering、缓存上限、删除租户 revision、settle 行锁、严格的 `SPIP_AUTH_ENABLED`、移除旧 job 配置。
+停写流程：单独部署 `BackendOperationsStack` → `migrate`（应用 `008_cohort_member_collation.sql`）→ `publish-runtime`
+（用迁移任务运行，PublicImport 任务没有租户库凭证；12,769 条公共观测、8 个私有租户，statistics_version `6ec2a91d…`）
+→ 全量部署 → 发布前端 `372b47a`。上传在约 15:51–16:01 UTC 不可用，读取不受影响。发布后 API / Worker 各 1 台运行新镜像、
+日志无错误，队列与 DLQ 为空，health 200、未登录 401，前端 release 与资源核对通过。
+运维任务只能执行 `operations.py` 的固定子命令，未在线上直接查询排序规则；迁移 008 与原排序规则无关。
+
 ### 发布记录（2026-12-06）
 
 镜像 `c66da8c`（`sha256:6d9a90d3…`）：受影响统计组改用可走索引的查找，上传上限提高到 100 MiB。

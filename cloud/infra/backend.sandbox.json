@@ -19,8 +19,8 @@
   "authorization_scopes": [
     "spip/access"
   ],
-  "api_image": "${SPIP_AWS_ACCOUNT_ID}.dkr.ecr.ap-southeast-1.amazonaws.com/spip-backend@sha256:6d9a90d3bdccbadf6d6d634ed543a87c19a9b8ed628a12417e0fd17fa9ebaa18",
-  "worker_image": "${SPIP_AWS_ACCOUNT_ID}.dkr.ecr.ap-southeast-1.amazonaws.com/spip-backend@sha256:6d9a90d3bdccbadf6d6d634ed543a87c19a9b8ed628a12417e0fd17fa9ebaa18",
+  "api_image": "${SPIP_AWS_ACCOUNT_ID}.dkr.ecr.ap-southeast-1.amazonaws.com/spip-backend@sha256:1b4396fe9f698248b2e8ebcee2a2575b7b7fb26d23f281450f131aef6269c58c",
+  "worker_image": "${SPIP_AWS_ACCOUNT_ID}.dkr.ecr.ap-southeast-1.amazonaws.com/spip-backend@sha256:1b4396fe9f698248b2e8ebcee2a2575b7b7fb26d23f281450f131aef6269c58c",
   "autoscaling_enabled": true,
   "api_max_tasks": 3,
   "worker_max_tasks": 4,
