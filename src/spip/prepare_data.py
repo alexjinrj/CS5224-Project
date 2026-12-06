@@ -14,7 +14,13 @@ from .boundaries import validate_boundaries
 
 import pandas as pd
 
-ROOT = Path(__file__).resolve().parents[2]
+def _project_root():
+    """Source checkout root; an installed (non-editable) package uses the working directory."""
+    source = Path(__file__).resolve().parents[2]
+    return source if (source / 'config').is_dir() else Path.cwd()
+
+
+ROOT = _project_root()
 RAW = ROOT / 'data/raw'
 OUTPUT = ROOT / 'data/cleaned/public_esg_baseline.csv'
 COLUMNS = [

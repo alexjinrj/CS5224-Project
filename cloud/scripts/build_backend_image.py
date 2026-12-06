@@ -53,7 +53,9 @@ def main():
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(path, target)
             if args.test:
+                # Test-only inputs: not in the image (the Dockerfile copies named paths) or the tag.
                 shutil.copytree(source_root/'tests', context/'tests', ignore=shutil.ignore_patterns('__pycache__','output'))
+                shutil.copytree(source_root/'data/raw', context/'data/raw')
         else:
             archive = subprocess.check_output(["git", "archive", sha], cwd=source_root)
             with tarfile.open(fileobj=io.BytesIO(archive)) as source:

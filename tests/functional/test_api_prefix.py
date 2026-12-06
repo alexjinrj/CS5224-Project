@@ -8,8 +8,11 @@ from spip import api
 from spip.auth import Authenticator
 
 
-def _reload(monkeypatch, prefix):
+def _reload(monkeypatch, prefix, database):
     monkeypatch.setenv("SPIP_API_PREFIX", prefix)
+    # Reloading builds a new datasource; keep it off the repository's data/ tree,
+    # which is read-only inside the release image test run.
+    monkeypatch.setenv("SPIP_LOCAL_DATABASE", str(database))
     monkeypatch.setenv("SPIP_AUTH_ENABLED", "false")
     reloaded = importlib.reload(api)
     reloaded._authenticator = Authenticator(enabled=False, demo_tenant="tenant_a")
@@ -22,8 +25,8 @@ def test_default_routes_have_no_prefix():
     assert client.get("/health").status_code == 200
 
 
-def test_prefix_switch_moves_business_routes_but_not_health(monkeypatch):
-    reloaded = _reload(monkeypatch, "/api")
+def test_prefix_switch_moves_business_routes_but_not_health(monkeypatch, tmp_path):
+    reloaded = _reload(monkeypatch, "/api", tmp_path / "spip.sqlite3")
     try:
         client = TestClient(reloaded.app)
         assert client.get("/api/entities").status_code == 200
