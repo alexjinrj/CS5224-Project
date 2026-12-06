@@ -152,3 +152,26 @@ def test_cors_allows_configured_origin_and_authorization_header():
         },
     )
     assert "authorization" in preflight.headers.get("access-control-allow-headers", "").lower()
+
+
+def test_enabled_auth_requires_a_configured_audience():
+    # Without an audience, any client of the same user pool would be accepted.
+    from spip.auth import build_authenticator
+    with pytest.raises(ValueError, match="SPIP_JWT_AUDIENCE"):
+        build_authenticator({"SPIP_AUTH_ENABLED": "true", "SPIP_JWT_ISSUER": "https://example.invalid/pool"})
+    with pytest.raises(ValueError, match="SPIP_JWT_AUDIENCE"):
+        TokenValidator(issuer="https://example.invalid/pool", audiences=())
+
+
+@pytest.mark.parametrize("aud, accepted", [("client-1", True), ("client-12", False), (["other", "client-1"], True)])
+def test_string_and_list_audiences_are_compared_whole(monkeypatch, aud, accepted):
+    import jwt
+    claims = {"token_use": "access", "aud": aud, "scope": "spip/access", "sub": "u1"}
+    monkeypatch.setattr(jwt, "decode", lambda *args, **kwargs: dict(claims))
+    validator = TokenValidator(issuer="https://example.invalid/pool", audiences=("client-1",),
+                               key_resolver=lambda token: "key")
+    if accepted:
+        assert validator.verify("t")["sub"] == "u1"
+    else:
+        with pytest.raises(InvalidToken, match="audience"):
+            validator.verify("t")

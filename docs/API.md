@@ -18,7 +18,7 @@
 | `GET /imports/{job_id}` | 任务 ID | 状态、阶段、错误；成功包含 `summary` |
 | `POST /analysis-jobs` | 旧接口 | 410：不再要求手动发起分析 |
 | `GET /analysis-jobs/{job_id}` | 任务 ID | 状态、`data_revision`；成功带报告 `result`，失败带 `error` |
-| `POST /uploads` | 无 | 201：`upload_url`、`method`、`key`、`expires_in` 等 S3 上传信息 |
+| `POST /uploads` | JSON：`size`（必填，1 字节至 100 MiB；签入预签名的 Content-Length） | 201：`upload_url`、`method`、`key`、`expires_in` 等 S3 上传信息 |
 | `POST /jobs` | JSON：`upload_key`、`entity_id`、可选 `reporting_year`、`scope`；header：`Idempotency-Key` | 202：任务 ID、状态、轮询路径 |
 | `GET /jobs/{job_id}` | 任务 ID | 状态；成功时带 `result`，失败时带 `error` |
 

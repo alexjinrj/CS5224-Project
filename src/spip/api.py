@@ -373,7 +373,7 @@ def get_analysis(
 
 
 @app.post(f"{PREFIX}/analyze")
-async def post_analyze(
+def post_analyze(
     file: UploadFile = File(...),
     entity_id: str = "",
     reporting_year: int | None = None,
@@ -384,8 +384,12 @@ async def post_analyze(
     _scope(scope)
     if not entity_id:
         raise HTTPException(status_code=422, detail="entity_id is required")
-    frame = _read_csv(await file.read(MAX_UPLOAD_BYTES + 1))
-    return JSONResponse(_analyse(frame, entity_id, reporting_year, scope, principal.tenant_id))
+    # A plain def runs in the thread pool, so parsing and analysis do not block the event loop.
+    frame = _read_csv(file.file.read(MAX_UPLOAD_BYTES + 1))
+    try:
+        return JSONResponse(_analyse(frame, entity_id, reporting_year, scope, principal.tenant_id))
+    except (KeyError, ValueError, TypeError) as exc:  # missing columns or unparseable values
+        raise HTTPException(status_code=422, detail=f'CSV does not match the expected columns or types: {exc}') from None
 
 
 def _read_csv(body: bytes):
@@ -513,19 +517,19 @@ def _pipeline_ready() -> None:
 
 
 class UploadReservation(BaseModel):
-    size: int | None = None
+    size: int
 
 
 @app.post(f"{PREFIX}/uploads", status_code=201)
-def post_uploads(payload: UploadReservation | None = None,
+def post_uploads(payload: UploadReservation,
                  principal: Principal = Depends(get_principal)) -> JSONResponse:
     """Presign a browser PUT into the caller's own tenant upload prefix.
 
-    When the client states the file size, oversized files are refused before any
+    The client must state the file size: oversized files are refused before any
     bytes move, and the signed URL only accepts a body of exactly that length.
     """
-    size = payload.size if payload else None
-    if size is not None and not 0 < size <= MAX_UPLOAD_BYTES:
+    size = payload.size
+    if not 0 < size <= MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail='CSV must be between 1 byte and 100 MiB')
     if getattr(_datasource, 'cloud_uploads', False):
         if _uploader is None or _import_queue is None:
@@ -534,7 +538,7 @@ def post_uploads(payload: UploadReservation | None = None,
             raise HTTPException(status_code=403, detail='The public baseline is read-only')
         return JSONResponse(_uploader.presign(principal.tenant_id, size), status_code=201)
     _pipeline_ready()
-    return JSONResponse(_uploader.presign(principal.tenant_id), status_code=201)
+    return JSONResponse(_uploader.presign(principal.tenant_id, size), status_code=201)
 
 
 @app.post(f"{PREFIX}/jobs", status_code=202)

@@ -128,3 +128,19 @@ def test_cache_misses_after_a_datasource_reload(monkeypatch):
     api._cached_analysis(pd.DataFrame({"entity_id": ["A"]}), "A", 2024, "asset", "t")
 
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize("body", [
+    b"entity_id,foo\nX,1\n",  # required columns missing
+    b"entity_id,reporting_scope,reporting_year,metric_code,standardised_value\nX,asset,abc,ENERGY_INTENSITY_EUI,1\n",
+])
+def test_post_upload_malformed_csv_is_a_client_error(body):
+    r = TestClient(app, raise_server_exceptions=False).post(
+        "/analyze", params={"entity_id": "X"}, files={"file": ("bad.csv", body, "text/csv")})
+    assert r.status_code == 422, r.text
+
+
+def test_synchronous_analysis_runs_off_the_event_loop():
+    # Parsing and analysing up to 100 MiB inside an async route would block every other request.
+    import inspect
+    assert not inspect.iscoroutinefunction(api.post_analyze)

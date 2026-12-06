@@ -72,7 +72,7 @@ def _create(c, key="idem-1", body=None):
 
 def test_uploads_presigns_into_own_tenant_prefix(pipeline):
     _, s3, _ = pipeline
-    r = client.post("/uploads")
+    r = client.post("/uploads", json={"size": 1234})
     assert r.status_code == 201, r.text
     body = r.json()
     assert body["method"] == "PUT" and body["content_type"] == "text/csv"
@@ -85,7 +85,7 @@ def test_uploads_presigns_into_own_tenant_prefix(pipeline):
 def test_pipeline_absent_returns_503(monkeypatch):
     monkeypatch.setattr(api, "_uploader", None)
     monkeypatch.setattr(api, "_job_queue", None)
-    assert client.post("/uploads").status_code == 503
+    assert client.post("/uploads", json={"size": 1234}).status_code == 503
 
 
 # --- idempotency --------------------------------------------------------------
@@ -247,5 +247,8 @@ def test_declared_upload_size_is_bounded_and_signed(pipeline, monkeypatch):
     for size in (50 * 1024 * 1024, 100 * 1024 * 1024):  # above the old 10 MiB limit, within 100 MiB
         assert client.post("/uploads", json={"size": size}).status_code == 201
         assert s3.presigned[-1][1]["ContentLength"] == size
-    assert client.post("/uploads").status_code == 201  # older browsers still work during rollout
-    assert "ContentLength" not in s3.presigned[-1][1]
+    signed = len(s3.presigned)
+    # An unsized reservation would sign an unbounded PUT (up to 5 GiB per object).
+    assert client.post("/uploads").status_code == 422
+    assert client.post("/uploads", json={}).status_code == 422
+    assert len(s3.presigned) == signed

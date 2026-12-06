@@ -101,6 +101,8 @@ class TokenValidator:
     ):
         self.issuer = issuer.rstrip("/")
         self.audiences = tuple(audiences)
+        if not self.audiences:  # fail closed: never accept every client of the pool
+            raise ValueError("SPIP_JWT_AUDIENCE must name at least one app client ID")
         self.required_scope = required_scope
         self.jwks_url = jwks_url or f"{self.issuer}/.well-known/jwks.json"
         self._key_resolver = key_resolver
@@ -136,8 +138,9 @@ class TokenValidator:
         if claims.get("token_use") != "access":
             raise InvalidToken("token_use must be access")
         # Cognito access tokens carry client_id; the gateway authorizer matches aud.
-        presented = {claims.get("client_id")} | set(claims.get("aud") or [])
-        if self.audiences and not presented.intersection(self.audiences):
+        aud = claims.get("aud") or []
+        presented = {claims.get("client_id"), *([aud] if isinstance(aud, str) else aud)}
+        if not presented.intersection(self.audiences):
             raise InvalidToken("token audience does not match this application")
         scopes = tuple(str(claims.get("scope", "")).split())
         if self.required_scope and self.required_scope not in scopes:

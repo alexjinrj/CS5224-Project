@@ -319,7 +319,7 @@ def test_cloud_confirmation_binds_tenant_version_and_length_before_queueing(impo
     params = dict(Bucket='test-bucket', Key=metadata['key'], VersionId='v1')
     with Stubber(s3) as stub, TestClient(api.app) as client:
         assert client.get('/imports/config').json()['mode']=='s3'
-        presigned = client.post('/uploads')
+        presigned = client.post('/uploads', json={'size': 123})
         assert presigned.status_code==201 and presigned.json()['key'].startswith('tenants/A/uploads/')
         assert client.post('/imports/s3',json={**metadata,'key':'tenants/B/uploads/file.csv'}).status_code==403
         stub.add_response('head_object', {'ContentLength':123}, params)
@@ -332,6 +332,6 @@ def test_cloud_confirmation_binds_tenant_version_and_length_before_queueing(impo
         assert client.post('/imports/s3',json=metadata).status_code==422
         assert client.post('/imports',files={'file':('file.csv',b'csv','text/csv')}).status_code==422
         monkeypatch.setattr(api, '_authenticator', Authenticator(enabled=False, demo_tenant='PUBLIC'))
-        assert client.post('/uploads').status_code==403
+        assert client.post('/uploads', json={'size': 123}).status_code==403
         assert client.post('/imports/s3',json=metadata).status_code==403
         stub.assert_no_pending_responses()
