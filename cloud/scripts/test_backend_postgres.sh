@@ -16,8 +16,10 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=localhost' \
 chmod 644 "$test_dir/server.crt"
 export SPIP_TEST_POSTGRES_PASSWORD
 SPIP_TEST_POSTGRES_PASSWORD=$(openssl rand -hex 24)
+# Linguistic default collation like RDS (en_US); musl's own en_US sorts by code point and hides drift.
 docker run -d --name "$container" -e POSTGRES_USER=test_admin \
   -e POSTGRES_PASSWORD="$SPIP_TEST_POSTGRES_PASSWORD" -p 127.0.0.1:5432:5432 \
+  -e POSTGRES_INITDB_ARGS="--locale-provider=icu --icu-locale=en-US" \
   --mount "type=bind,src=$test_dir,dst=/tls,readonly" --entrypoint sh postgres:18-alpine -c \
   'cp /tls/server.key /tmp/server.key && chown postgres:postgres /tmp/server.key && exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tls/server.crt -c ssl_key_file=/tmp/server.key' >/dev/null
 ready=false

@@ -118,6 +118,8 @@ Worker 仍整份读入、在一个事务内写完；更大文件需改为流式�
 在 Python 中算出受影响的组，再按 `entity_id` 取组的根记录、按 `parent_entity_id` 取下级记录（迁移 007 的部分索引），
 最后用 `group_key` 精确过滤。RLS 下 PostgreSQL 不会使用 `COALESCE(NULLIF(parent_entity_id,''),entity_id)` 表达式索引，
 旧写法因此每批都要读完租户整个分区。
+统计游标在 Python 和 SQL 中都按 `(value, member)` 排序；迁移 008 把 `cohort_value.member` 设为 `COLLATE "C"`，
+使 SQL 与 Python 一样按码点排序（RDS 默认的 en_US 会把 `E-2` 排在 `E1` 之后）。
 本地 `spip-sandbox-imports` 与云端 `spip-sandbox-cloud-imports` 使用不同队列和 DLQ。
 
 ### 统计版本发布

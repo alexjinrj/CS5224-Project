@@ -395,3 +395,24 @@ def test_pg_settle_waits_for_a_locked_job_instead_of_treating_it_as_missing(runt
         assert worker.is_alive(), result  # blocked on the lock, not answered from a skipped row
     worker.join(10)
     assert result == [True]
+
+
+def test_pg_cohort_members_sort_like_python(runtime):
+    # CohortStore compares (value, member) keys in Python (code point order) and in SQL. Under a
+    # linguistic collation such as en_US, 'E-2' sorts after 'E1' and 'b' before 'C', so the
+    # median cursor could step to the wrong member on ties.
+    import psycopg
+    store, api, objects, url = runtime
+    members = ['E1', 'E-2', 'b', 'C', 'e1', 'E_3']
+    with psycopg.connect(url('tenant_migrator')) as conn:
+        conn.execute("DELETE FROM runtime.cohort_value WHERE owner='collate_t'")
+        for member in members:
+            conn.execute("INSERT INTO runtime.cohort_value(owner,cohort,member,value) VALUES ('collate_t','c',%s,1)", (member,))
+        ordered = [row[0] for row in conn.execute(
+            "SELECT member FROM runtime.cohort_value WHERE owner='collate_t' ORDER BY value, member")]
+        after = [row[0] for row in conn.execute(
+            "SELECT member FROM runtime.cohort_value WHERE owner='collate_t' AND (value, member) > (1, %s) "
+            "ORDER BY value, member", ('E-2',))]
+        conn.execute("DELETE FROM runtime.cohort_value WHERE owner='collate_t'")
+    assert ordered == sorted(members)
+    assert after == [m for m in sorted(members) if m > 'E-2']
