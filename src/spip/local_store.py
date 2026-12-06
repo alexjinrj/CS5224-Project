@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 import sqlite3
 import threading
+import time
 import uuid
 
 import pandas as pd
@@ -30,6 +31,26 @@ ON CONFLICT ({', '.join(UPSERT_KEY)}) DO UPDATE SET """ + ", ".join(
     f"{c} = COALESCE(excluded.{c}, observation.{c})" if c in _METADATA else f"{c} = excluded.{c}"
     for c in FRAME_COLUMNS if c not in UPSERT_KEY
 )
+
+
+def _enable_wal(conn, timeout=30.0):
+    """Switch to WAL, retrying while another process holds the file.
+
+    Changing the journal mode needs an exclusive lock and SQLite reports
+    SQLITE_BUSY immediately instead of honouring the connection busy timeout,
+    so an API and a Worker opening the same file together could crash on start.
+    """
+    deadline = time.monotonic() + timeout
+    delay = 0.01
+    while True:
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            return
+        except sqlite3.OperationalError as error:
+            if 'locked' not in str(error) or time.monotonic() >= deadline:
+                raise
+            time.sleep(delay)
+            delay = min(delay * 2, 0.5)
 
 
 class LocalStore:
@@ -58,7 +79,7 @@ class LocalStore:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             conn = sqlite3.connect(self.path, timeout=30)
             try:
-                conn.execute("PRAGMA journal_mode=WAL")
+                _enable_wal(conn)
                 with conn:
                     conn.executescript(f"""
                         CREATE TABLE IF NOT EXISTS observation (
