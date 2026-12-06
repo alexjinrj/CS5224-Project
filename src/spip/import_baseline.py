@@ -218,6 +218,7 @@ def normalise_observations(df: pd.DataFrame, tenant_id: str, metrics_path: str) 
                 row["standardised_value"] = value
                 if unit != spec.canonical_unit and status == "COMPARABLE":
                     status = "UNIT_CONVERTED"
+            row["comparability_status"] = status  # boundary_type reads the normalised status
             row["measurement_boundary"] = boundary_type(row)
             row["raw_value"] = row["raw_value"] or _text(source.get("standardised_value"))
             row["raw_unit"] = row["raw_unit"] or _text(source.get("canonical_unit"))

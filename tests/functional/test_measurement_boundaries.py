@@ -267,3 +267,10 @@ def test_padded_identities_cannot_bypass_boundary_evidence(tmp_path, baseline, p
         replacement[column] = value
     with pytest.raises(ImportError_, match='boundary_note'):
         store.import_csv(replacement, b'raw', 'attempt.csv', 'tenant_a', METRICS)
+
+
+def test_lowercase_combined_metering_is_classified_as_a_combined_component():
+    rows = _rows(boundary=None, standardised_value=None, comparability_status='combined_metering')
+    frame = normalise_observations(rows, 'tenant_a', METRICS)
+    assert frame.loc[0, 'comparability_status'] == 'COMBINED_METERING'
+    assert frame.loc[0, 'measurement_boundary'] == 'COMBINED_COMPONENT'
