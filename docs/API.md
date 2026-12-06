@@ -16,20 +16,17 @@
 | `POST /imports` | multipart：`file`，最多 100 MiB；建议 header：`Idempotency-Key` | 202：`job_id`、`status`、`stage`；自动通过 SQS 处理 |
 | `GET /imports` | 无 | 当前租户最近 20 个上传任务，不包含原文 |
 | `GET /imports/{job_id}` | 任务 ID | 状态、阶段、错误；成功包含 `summary` |
-| `POST /analysis-jobs` | 旧接口 | 410：不再要求手动发起分析 |
-| `GET /analysis-jobs/{job_id}` | 任务 ID | 状态、`data_revision`；成功带报告 `result`，失败带 `error` |
+| `GET /analysis-jobs/{job_id}` | 任务 ID | 只读旧版已保存报告：状态、`data_revision`、`result` 或 `error` |
 | `POST /uploads` | JSON：`size`（必填，1 字节至 100 MiB；签入预签名的 Content-Length） | 201：`upload_url`、`method`、`key`、`expires_in` 等 S3 上传信息 |
-| `POST /jobs` | JSON：`upload_key`、`entity_id`、可选 `reporting_year`、`scope`；header：`Idempotency-Key` | 202：任务 ID、状态、轮询路径 |
-| `GET /jobs/{job_id}` | 任务 ID | 状态；成功时带 `result`，失败时带 `error` |
 
-本地默认关闭身份校验，使用 `LOCAL` 私有开发租户，可读取公共种子和自己的导入数据。未配置 S3/SQS 时，`POST /uploads`、`POST /jobs` 返回 503。
+本地默认关闭身份校验，使用 `LOCAL` 私有开发租户，可读取公共种子和自己的导入数据。`POST /uploads` 只用于云端；本地或未配置 S3/SQS 时返回 503。
 云端受保护接口要求 Cognito **access token**；后端按 `sub` 查询租户，浏览器不能指定可信租户身份。
 
 常见错误：401 身份无效，403 无租户归属，404 实体或任务不可见，409 幂等键对应不同请求，
 422 参数或数据格式无效，503 上传服务未配置或队列发送失败。
 新上传仅立即检查文件非空、扩展名和 100 MiB 限制。内容、单位和计量边界错误由异步任务 FAILED 报告；失败不部分入库。
 本地 `/imports` 使用 SQLite multipart；云端使用 `/uploads` 取预签名、S3 PUT、`/imports/s3` 确认。
-云端 Gateway 不暴露旧 `/jobs`、`/analyze` 或手动 analysis-jobs 路由；云端 multipart 上传不启用。
+云端 Gateway 不暴露 `/analyze` 或 analysis-jobs 路由；云端 multipart 上传不启用。
 队列未配置时返回 503；发送失败时任务仍持久化，由 outbox 重试。202 只表示已接收。
 S3 指针必须属于当前租户，且固定 VersionId、长度、SHA-256；不允许 PUBLIC 身份上传。
 浏览器 S3 PUT 不附带 Cognito token，确认和报告请求才使用 access token。

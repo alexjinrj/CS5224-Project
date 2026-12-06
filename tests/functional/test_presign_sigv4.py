@@ -23,7 +23,7 @@ def test_s3_presign_client_forces_signature_v4(monkeypatch):
     monkeypatch.setitem(sys.modules, "boto3", module)
 
     uploader = jobs.S3Uploader("tenant-bucket", ttl_seconds=120)
-    result = uploader.presign("spip-songsifan")
+    result = uploader.presign("spip-songsifan", 1234)
 
     assert captured["service"] == "s3"
     config = captured["config"]

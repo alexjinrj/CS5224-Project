@@ -74,7 +74,7 @@ SQLite 使用 WAL 允许读旧快照，仍存在单写者限制；并非云端�
 | 分析步骤 | `src/spip/harmonisation.py`、`peers.py`、`benchmark.py` | 统一单位、选择同类、计算排名和百分位 |
 | 计量边界与证据 | `src/spip/boundaries.py`、`config/measurement_boundaries.yaml` | 区分 Combined 组件、边界待核实记录和汇总报告单位；保留来源及母项未知状态 |
 | 领域模型与规则加载 | `src/spip/schemas.py`、`metrics.py` | 数据模型、指标定义和换算 |
-| AWS 适配与旧流程 | `src/spip/jobs.py`、`worker.py` | SQS sender；旧云端 S3 上传/分析兼容流程 |
+| AWS 适配 | `src/spip/jobs.py` | S3 预签名上传、SQS sender |
 | 数据库写入 | `src/spip/import_baseline.py` | 导入校验与单位换算、PostgreSQL 批量 upsert；数据源清洗由 `src/spip/prepare_data.py` 负责 |
 
 `src/spip/` 是可安装的 Python 包，API 与 Worker 共用分析代码。
@@ -86,7 +86,6 @@ SQLite 使用 WAL 允许读旧快照，仍存在单写者限制；并非云端�
 
 本地为 API + 独立 Worker + SQLite + AWS SQS。云端使用同一套导入/增量统计引擎，
 由 `postgres_store.py` 适配 PostgreSQL；不能将 SQLite 文件用作多台 ECS 的共享数据库。
-旧 `worker.py` 和旧 `/jobs` 不接入新版云端 Gateway。
 
 | 存储 | 实际内容 |
 |---|---|
@@ -147,5 +146,4 @@ migrations/      定义应用数据库结构的 SQL
 容器中的 `cloud/runtime/operations.py` 执行 `migrations/*.sql`。
 前者负责启动与检查，后者负责连接数据库执行；这些迁移定义 PostgreSQL 表结构；本地 SQLite 的建表集中在 `local_store.py`。
 
-当前 `.github/workflows/checks.yml` 只运行测试、静态检查和构建。
-旧部署工作流移到 `cloud/workflows/`，不会被 GitHub Actions 自动执行。
+当前 `.github/workflows/checks.yml` 只运行测试、静态检查和构建；部署在本机用 `cloud/scripts/deploy_cloud.py` 执行。

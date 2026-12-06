@@ -27,7 +27,7 @@ API / Worker → 私有 RDS PostgreSQL
 | `BackendOperationsStack` | 一次性迁移、公共统计发布、membership 运维任务 |
 | `SpipCloudImportQueueStack` | 云端 `spip-sandbox-cloud-imports` 与 DLQ |
 | `SpipImportQueueStack` | 本地 SQLite 专用 `spip-sandbox-imports` 与 DLQ，不能与云端混用 |
-| 旧 `BackendRuntimeStack` / release 流程 | 保留历史记录，保持禁用；不恢复旧 worker.py 或旧队列 |
+| 旧 `BackendRuntimeStack` / `BackendReleaseStack` | 已停用、不再部署；AWS 中的旧 stack 尚未删除，相关代码已从仓库移除 |
 
 RDS 新运行存储位于 `spip_tenant` 单库的 `runtime` / `baseline` / `tenant` schema。
 API 使用 `spip_api`，Worker 使用 `spip_worker`，均无表所有权或 BYPASSRLS。
@@ -136,7 +136,6 @@ uv run python cloud/scripts/deploy_cloud.py deploy --profile sandbox
 部署工具合成全部 stack 并运行 cdk-nag，保留 localhost 登录回调，使用独立 V2 runtime，
 并显式传递 API / Worker 镜像参数，避免 CloudFormation 保留旧参数而未更新镜像。
 不要对旧漂移的 runtime 执行全量恢复，也不要仅改镜像默认值就认为镜像已更新。
-GitHub 的旧部署工作流仍放在 `cloud/workflows/`，未自动启用。
 
 云端队列单独部署，不影响本地队列：
 
@@ -187,10 +186,9 @@ PUBLIC 不可删除，其他租户的数据与统计不受影响。5 分钟（�
 | 位置 | 负责什么 |
 |---|---|
 | `infra/` | CDK 资源、权限、路由、监控与对应测试 |
-| `scripts/` | 本机/CI 镜像构建、部署、启动运维任务与检查 |
+| `scripts/` | 本机镜像构建、部署、启动运维任务与检查 |
 | `runtime/` | 容器启动、数据库初始化/迁移、队列指标 Lambda |
 | `tests/` | 运维工具离线测试 |
-| `workflows/` | 历史发布工作流，仅供参考 |
 
 ```bash
 uv run pytest -q
