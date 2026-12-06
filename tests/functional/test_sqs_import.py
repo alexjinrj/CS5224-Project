@@ -9,7 +9,8 @@ from botocore.stub import Stubber, ANY
 import pandas as pd
 import pytest
 
-from spip.import_pipeline import UploadJobs, KIND, LEASE_SECONDS, DELIVERY_SECONDS, SCHEMA, process_import
+from spip.import_pipeline import (UploadJobs, KIND, LEASE_SECONDS, DELIVERY_SECONDS, SCHEMA, process_import,
+                                  RETRY_BASE_SECONDS, RETRY_MAX_SECONDS, retry_delay)
 from spip.import_worker import consume, reconcile_dlq
 from spip.jobs import JobQueue
 from spip.local_store import LocalStore
@@ -191,6 +192,8 @@ def test_repeated_worker_crashes_exhaust_actual_attempts_and_release_the_next_jo
 
 def test_transient_processing_error_is_requeued_in_sql_before_ack(imports, monkeypatch):
     store, jobs, queue = imports
+    now = [1000.0]
+    monkeypatch.setattr('spip.import_pipeline.time.time', lambda: now[0])
     job = submit(jobs)
     original = store.import_csv
     monkeypatch.setattr(store, 'import_csv', lambda *a, **k: (_ for _ in ()).throw(OSError('temporary')))
@@ -198,13 +201,39 @@ def test_transient_processing_error_is_requeued_in_sql_before_ack(imports, monke
     assert queue.messages == [] and record(store, job)['dispatch_status'] == 'PENDING'
     assert record(store, job)['status'] == 'QUEUED'
     monkeypatch.setattr(store, 'import_csv', original)
+    now[0] += RETRY_MAX_SECONDS + 1  # past the back-off
     consume(queue, store, METRICS, RULES, once=True)
     assert jobs.get('A', job['job_id'])['status'] == 'SUCCEEDED'
     assert record(store, job)['attempts'] == 2
 
 
-def test_dlq_reconciliation_preserves_live_unknown_and_malformed_records(imports):
+def test_transient_failures_back_off_instead_of_burning_every_attempt(imports, monkeypatch):
+    # A brief outage used to exhaust all five attempts within milliseconds.
     store, jobs, queue = imports
+    now = [1000.0]
+    monkeypatch.setattr('spip.import_pipeline.time.time', lambda: now[0])
+    job = submit(jobs)
+    monkeypatch.setattr(store, 'import_csv', lambda *a, **k: (_ for _ in ()).throw(OSError('temporary')))
+    delays = []
+    for attempt in range(1, 4):
+        jobs.dispatch(queue)
+        assert process_import(store, queue.sent[-1], METRICS, RULES) == 'QUEUED'
+        sent = len(queue.sent)
+        jobs.dispatch(queue)
+        assert len(queue.sent) == sent  # not redispatched immediately
+        delay = record(store, job)['dispatch_until'] - now[0]
+        base = min(RETRY_BASE_SECONDS * 2 ** (attempt - 1), RETRY_MAX_SECONDS)
+        assert base / 2 <= delay <= base  # exponential with jitter
+        delays.append(delay)
+        now[0] += delay + 0.001
+    assert record(store, job)['attempts'] == 3 and jobs.get('A', job['job_id'])['status'] == 'QUEUED'
+    assert retry_delay(50) <= RETRY_MAX_SECONDS
+
+
+def test_dlq_reconciliation_preserves_live_unknown_and_malformed_records(imports, monkeypatch):
+    store, jobs, queue = imports
+    now = [1000.0]
+    monkeypatch.setattr('spip.import_pipeline.time.time', lambda: now[0])
     job = submit(jobs)
     jobs.dispatch(queue)
     envelope = queue.sent[-1]
@@ -215,6 +244,7 @@ def test_dlq_reconciliation_preserves_live_unknown_and_malformed_records(imports
     jobs.fail('A', job['job_id'], token, 'temporary', retry=True)
     assert reconcile_dlq(queue, 'dlq', jobs) == 1
     assert record(store, job)['status'] == 'QUEUED'
+    now[0] += RETRY_MAX_SECONDS + 1  # past the retry back-off
     consume(queue, store, METRICS, RULES, once=True)
     assert jobs.get('A', job['job_id'])['status'] == 'SUCCEEDED'
     queue.dead_letters = [dict(Body='[]', ReceiptHandle='bad', receives=0)]

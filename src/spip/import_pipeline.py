@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import os
+import random
 import time
 import uuid
 
@@ -23,6 +24,10 @@ TERMINAL = {'SUCCEEDED', 'FAILED'}
 MAX_ATTEMPTS = 5
 LEASE_SECONDS = int(os.environ.get('SPIP_IMPORT_LEASE_SECONDS', '900'))
 DELIVERY_SECONDS = 300
+# Back-off before redispatching after a transient failure, so a brief outage
+# (database failover, S3 throttling) does not burn every attempt at once.
+RETRY_BASE_SECONDS = 10
+RETRY_MAX_SECONDS = 300
 _UNCHECKED = object()
 PUBLIC_COLUMNS = 'job_id,filename,status,stage,error,created_at,updated_at,summary'
 SCHEMA = """
@@ -47,6 +52,12 @@ CREATE INDEX IF NOT EXISTS upload_job_unfinished ON upload_job(tenant_id,sequenc
 
 def clock(conn):
     return conn.now() if hasattr(conn, 'now') else time.time()
+
+
+def retry_delay(attempts):
+    """Exponential back-off with jitter: half to all of base * 2^(attempts-1), capped."""
+    ceiling = min(RETRY_BASE_SECONDS * 2 ** max(attempts - 1, 0), RETRY_MAX_SECONDS)
+    return ceiling * random.uniform(0.5, 1.0)
 
 
 class UploadJobs:
@@ -201,10 +212,12 @@ class UploadJobs:
                  'Processing failed after retries.' if exhausted else row['error'], row['job_id'], row['tenant_id']))
             return True
 
-    def fail(self, tenant, job_id, token, error, retry=False):
+    def fail(self, tenant, job_id, token, error, retry=False, attempts=1):
         with self.store.connection(tenant) as conn:
-            conn.execute("UPDATE upload_job SET status=?,stage=?,error=?,lease_token=NULL,lease_until=NULL,dispatch_status='PENDING',dispatch_token=NULL,dispatch_until=0,updated_at=CURRENT_TIMESTAMP WHERE job_id=? AND tenant_id=? AND lease_token=? AND status='RUNNING'",
-                         ('QUEUED' if retry else 'FAILED', 'QUEUED' if retry else 'FAILED', error, job_id, tenant, token))
+            # A retry is redispatched only after its back-off (dispatch_until, on the database clock).
+            until = clock(conn) + retry_delay(attempts) if retry else 0
+            conn.execute("UPDATE upload_job SET status=?,stage=?,error=?,lease_token=NULL,lease_until=NULL,dispatch_status='PENDING',dispatch_token=NULL,dispatch_until=?,updated_at=CURRENT_TIMESTAMP WHERE job_id=? AND tenant_id=? AND lease_token=? AND status='RUNNING'",
+                         ('QUEUED' if retry else 'FAILED', 'QUEUED' if retry else 'FAILED', error, until, job_id, tenant, token))
 
 
 def validate_envelope(envelope):
@@ -233,8 +246,10 @@ def process_import(store, envelope, metrics_path, rules_path, on_claim=None):
         except Exception:
             # Actual processing attempts are bounded in SQL. A fresh delivery
             # is dispatched after this recovery commits; waiting is not a retry.
-            retry = row['attempts'] + 1 < MAX_ATTEMPTS
-            jobs.fail(tenant, job_id, token, 'Processing failed; retrying.' if retry else 'Processing failed after retries.', retry)
+            attempts = row['attempts'] + 1
+            retry = attempts < MAX_ATTEMPTS
+            jobs.fail(tenant, job_id, token, 'Processing failed; retrying.' if retry else 'Processing failed after retries.',
+                      retry, attempts)
             logging.getLogger(__name__).exception('Import task %s failed', job_id)
     result = jobs.get(tenant, job_id)
     return result['status'] if result else 'UNKNOWN'
