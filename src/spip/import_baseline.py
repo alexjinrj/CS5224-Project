@@ -75,6 +75,15 @@ def _text(value) -> Optional[str]:
     return text or None
 
 
+def identity_key(entity_id, reporting_scope) -> tuple[Optional[str], str]:
+    """(entity_id, scope) in the exact form normalise_observations stores.
+
+    Checks against stored rows must use this, never raw CSV text: ' P0 ' or
+    ' ASSET ' would otherwise miss the stored 'P0' / 'asset'.
+    """
+    return _text(entity_id), (_text(reporting_scope) or "").lower()
+
+
 def prepare_rows(df: pd.DataFrame, tenant_id: str = PUBLIC_TENANT) -> list[tuple]:
     """Use the same strict validation for PostgreSQL and local imports."""
     frame = normalise_observations(
@@ -177,7 +186,7 @@ def normalise_observations(df: pd.DataFrame, tenant_id: str, metrics_path: str) 
                 raise ValueError("reporting_year must be an integer from 1900 to 9999")
             row["reporting_year"] = int(year)
             try:
-                scope = ReportingScope((row["reporting_scope"] or "").lower())
+                scope = ReportingScope(identity_key(row["entity_id"], row["reporting_scope"])[1])
             except ValueError:
                 raise ValueError("reporting_scope must be ASSET or PORTFOLIO") from None
             row["reporting_scope"] = scope.value

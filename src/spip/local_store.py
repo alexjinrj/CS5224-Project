@@ -19,7 +19,7 @@ import pandas as pd
 from .boundaries import BOUNDARY_COLUMNS, text
 from .import_baseline import ImportError_
 from .datastore import FRAME_COLUMNS, PUBLIC_TENANT, _normalise, _TtlCache
-from .import_baseline import UPSERT_KEY, normalise_observations
+from .import_baseline import UPSERT_KEY, identity_key, normalise_observations
 from .cohort_store import SCHEMA as COHORT_SCHEMA, CohortStore, group_key
 from .metrics import MetricRegistry
 from .peers import load_peer_rules, PeerSelector
@@ -183,8 +183,6 @@ class LocalStore:
                 conn, tenant_id, identities,
                 "AND measurement_boundary IN ('UNRESOLVED','COMBINED_COMPONENT','AGGREGATED_DEVELOPMENT')")
             if ambiguous:
-                raw_ids = frame.entity_id.astype(str)
-                raw_scopes = frame.reporting_scope.astype(str).str.lower()
                 # Both the boundary type and its evidence are required; either one
                 # missing (or its column absent) leaves the row unexplained.
                 unexplained = pd.Series(False, index=frame.index)
@@ -193,7 +191,8 @@ class LocalStore:
                         unexplained |= ~frame[column].map(lambda v: bool(text(v)))
                     else:
                         unexplained[:] = True
-                missing = set(zip(raw_ids[unexplained], raw_scopes[unexplained]))
+                row_keys = [identity_key(e, s) for e, s in zip(frame.entity_id, frame.reporting_scope)]
+                missing = {key for key, bad in zip(row_keys, unexplained) if bad}
                 for entity_id, scope in sorted(ambiguous):
                     if (entity_id, scope) in missing:
                         raise ImportError_(f'{entity_id}: existing source boundary is {ambiguous[(entity_id, scope)]}; explicitly supply measurement_boundary and boundary_note with evidence before replacing its observations')

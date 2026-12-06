@@ -249,3 +249,21 @@ def test_replacing_unresolved_boundary_needs_both_type_and_evidence(tmp_path, ba
     replacement['measurement_boundary'] = 'SOURCE_ASSET'
     replacement['boundary_note'] = 'Synthetic test: reviewed against the owner disclosure.'
     store.import_csv(replacement, b'raw', 'ok.csv', 'tenant_a', METRICS)
+
+
+@pytest.mark.parametrize('padding', [
+    dict(entity_id=f' {MARINA} '),
+    dict(reporting_scope=' ASSET '),
+    dict(entity_id=f'\t{MARINA}  ', reporting_scope=' asset\t'),
+])
+def test_padded_identities_cannot_bypass_boundary_evidence(tmp_path, baseline, padding):
+    # Imports store trimmed, lower-case identities, so the evidence check must
+    # compare the same normalised form, not the raw CSV text.
+    path = tmp_path / 'baseline.csv'
+    baseline.to_csv(path, index=False)
+    store = LocalStore(tmp_path / 'db.sqlite3', path)
+    replacement = _rows(entity_id=MARINA, measurement_boundary='SOURCE_ASSET')
+    for column, value in padding.items():
+        replacement[column] = value
+    with pytest.raises(ImportError_, match='boundary_note'):
+        store.import_csv(replacement, b'raw', 'attempt.csv', 'tenant_a', METRICS)
