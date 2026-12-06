@@ -251,3 +251,18 @@ def test_catalogue_is_served_gzip_when_accepted(runtime):
     assert packed.json()==plain.json()  # the client decodes transparently
     assert int(packed.headers['content-length'])<len(plain.content)/3
     assert 'content-encoding' not in plain.headers
+
+
+def test_stored_summary_keeps_only_a_bounded_target_sample(runtime):
+    # A 100 MiB upload can name hundreds of thousands of targets; only the count and a
+    # short sample are stored, not one JSON list per target.
+    client, store, _ = runtime
+    frame = pd.concat([observations().iloc[[0]].assign(entity_id=f'BULK{i}', entity_name=f'Bulk {i}')
+                       for i in range(25)], ignore_index=True)
+    job = upload(runtime, frame)
+    assert job['summary']['target_count'] == 25 and len(job['summary']['targets']) == 20
+    with store.connection('tenant_a') as conn:
+        stored = conn.execute('SELECT summary FROM data_import ORDER BY rowid DESC LIMIT 1').fetchone()[0]
+    import json
+    stored = json.loads(stored)
+    assert stored['target_count'] == 25 and len(stored['targets']) == 20

@@ -53,6 +53,9 @@ def _enable_wal(conn, timeout=30.0):
             delay = min(delay * 2, 0.5)
 
 
+SUMMARY_TARGETS = 20  # targets kept in a stored import summary
+
+
 class LocalStore:
     def __init__(self, path: str | Path, baseline: str | Path):
         self.path = Path(path)
@@ -243,8 +246,10 @@ class LocalStore:
             records = prepared.astype(object).where(pd.notna(prepared), None)
             targets = prepared[["entity_id", "entity_name", "reporting_scope", "reporting_year"]].drop_duplicates()
             targets = targets.astype(object).where(pd.notna(targets), None).to_dict('records')
+            # Store the count and a short sample; the catalogue lists every target.
             summary = {"import_id": import_id, "inserted": len(prepared)-updated, "updated": updated,
-                       "duplicates": len(frame)-len(prepared), "rejected": 0, "targets": targets}
+                       "duplicates": len(frame)-len(prepared), "rejected": 0,
+                       "target_count": len(targets), "targets": targets[:SUMMARY_TARGETS]}
             conn.executemany(_UPSERT, records.itertuples(index=False, name=None))
             natural = [k for k in UPSERT_KEY if k != 'tenant_id']
             after = {tuple(r[k] for k in natural): dict(r) for r in before}

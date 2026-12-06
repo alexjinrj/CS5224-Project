@@ -70,7 +70,7 @@ class UploadJobs:
             return None
         summary = json.loads(row['summary']) if row['summary'] else None
         if summary:
-            summary['target_count'] = len(summary['targets'])
+            summary.setdefault('target_count', len(summary['targets']))  # older full-list summaries
             summary['targets'] = summary['targets'][:20]
         return {**{key: row[key] for key in ('job_id', 'filename', 'status', 'stage', 'error', 'created_at', 'updated_at')}, 'summary': summary}
 

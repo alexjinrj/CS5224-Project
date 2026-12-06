@@ -115,10 +115,10 @@ in **Comparison**, 2025 EUI should be **145 / 260 kWh/m²/yr**. Trial and stress
 ## Checks
 
 ```bash
-uv run pytest -q                                              # backend + cloud tooling: 215 passed
+uv run pytest -q                                              # backend + cloud tooling: 216 passed
 uv run python tests/functional/smoke.py
 uv run --locked --project cloud/infra pytest -q cloud/infra/tests   # CDK: 42 passed
-bash cloud/scripts/test_backend_postgres.sh                   # Docker PostgreSQL + TLS: 17 passed
+bash cloud/scripts/test_backend_postgres.sh                   # Docker PostgreSQL + TLS: 18 passed
 cd frontend && npm ci && npm run lint && npm test && npm run build   # frontend: 37 passed
 ```
 
