@@ -185,11 +185,14 @@ class LocalStore:
             if ambiguous:
                 raw_ids = frame.entity_id.astype(str)
                 raw_scopes = frame.reporting_scope.astype(str).str.lower()
-                unexplained = pd.Series(True, index=frame.index)
+                # Both the boundary type and its evidence are required; either one
+                # missing (or its column absent) leaves the row unexplained.
+                unexplained = pd.Series(False, index=frame.index)
                 for column in ('measurement_boundary', 'boundary_note'):
                     if column in frame:
-                        unexplained &= ~frame[column].map(lambda v: bool(text(v)))
-                    # A missing column leaves every row unexplained.
+                        unexplained |= ~frame[column].map(lambda v: bool(text(v)))
+                    else:
+                        unexplained[:] = True
                 missing = set(zip(raw_ids[unexplained], raw_scopes[unexplained]))
                 for entity_id, scope in sorted(ambiguous):
                     if (entity_id, scope) in missing:

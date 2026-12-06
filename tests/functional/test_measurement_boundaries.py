@@ -230,3 +230,22 @@ def test_batched_boundary_checks_hold_across_lookup_chunks(tmp_path, baseline):
         store.import_csv(pd.concat([development, children, orphan]), b'raw', 'kids.csv', 'tenant_a', METRICS)
     summary = store.import_csv(pd.concat([development, children]), b'raw', 'kids.csv', 'tenant_a', METRICS)
     assert summary['inserted'] == 601
+
+
+@pytest.mark.parametrize('supplied', [
+    dict(measurement_boundary='SOURCE_ASSET'),                        # type without evidence
+    dict(boundary_note='Reviewed against the owner disclosure.'),     # evidence without type
+])
+def test_replacing_unresolved_boundary_needs_both_type_and_evidence(tmp_path, baseline, supplied):
+    path = tmp_path / 'baseline.csv'
+    baseline.to_csv(path, index=False)
+    store = LocalStore(tmp_path / 'db.sqlite3', path)
+    replacement = _rows(entity_id=MARINA).drop(columns=['measurement_boundary'])
+    for column, value in supplied.items():
+        replacement[column] = value
+    with pytest.raises(ImportError_, match='boundary_note'):
+        store.import_csv(replacement, b'raw', 'attempt.csv', 'tenant_a', METRICS)
+    # Supplying both is the documented way to replace it.
+    replacement['measurement_boundary'] = 'SOURCE_ASSET'
+    replacement['boundary_note'] = 'Synthetic test: reviewed against the owner disclosure.'
+    store.import_csv(replacement, b'raw', 'ok.csv', 'tenant_a', METRICS)
